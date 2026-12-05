@@ -206,6 +206,11 @@ private:
                 return true;
             }
             if (c != '\\') {
+                // RFC 8259 forbids unescaped control characters in strings.
+                if (static_cast<unsigned char>(c) < 0x20) {
+                    error = "unescaped control character in string";
+                    return false;
+                }
                 out += c;
                 continue;
             }

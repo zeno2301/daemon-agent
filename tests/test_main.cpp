@@ -43,6 +43,12 @@ void testJson() {
     deep += std::string(500, ']');
     check(!daemon_agent::json::parse(deep, value, error),
           "json: rejects excessive nesting");
+
+    std::string control = "{\"a\":\"";
+    control += '\n';
+    control += "\"}";
+    check(!daemon_agent::json::parse(control, value, error),
+          "json: rejects unescaped control characters in strings");
 }
 
 void testLogParser() {
