@@ -1,0 +1,27 @@
+# CI/CD: build the project and run the unit tests on every push to main and
+# every pull request targeting main.
+
+on:
+  push:
+    - workflows: [build-and-test]
+      filter:
+        branches: ["main"]
+  pull_request:
+    - workflows: [build-and-test]
+      filter:
+        target_branches: ["main"]
+
+workflows:
+  build-and-test:
+    tasks:
+      - name: build-and-test
+        cubes:
+          - name: configure-build-test
+            image: ubuntu:24.04
+            script:
+              - apt-get update
+              - DEBIAN_FRONTEND=noninteractive apt-get install -y
+                cmake g++ libboost-all-dev libpqxx-dev libssl-dev
+              - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+              - cmake --build build -j
+              - ctest --test-dir build --output-on-failure
