@@ -6,8 +6,8 @@ datasources:
     type: postgres
     access: proxy
     url: postgres:5432
-    database: metrics
-    user: daemon_agent
+    database: $DAEMON_AGENT_DB_NAME
+    user: $DAEMON_AGENT_DB_USER
     isDefault: true
     editable: true
     jsonData:
@@ -15,4 +15,4 @@ datasources:
       postgresVersion: 1600
       timescaledb: false
     secureJsonData:
-      password: daemon_agent
+      password: $DAEMON_AGENT_DB_PASSWORD

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -15,7 +16,9 @@ struct MetricSample {
     std::string labels = "{}";  // JSON object text, e.g. {"core":"0"}
 };
 
-// Persists metric samples into a PostgreSQL time-series table.
+// Persists metric samples into a PostgreSQL time-series table and maintains a
+// one-minute rollup. Thread-safe: the single libpqxx connection is guarded by a
+// mutex, so several io_context threads may share one store.
 //
 // The connection string follows the libpq format, e.g.
 //   "host=127.0.0.1 port=5432 dbname=metrics user=daemon_agent password=..."
@@ -39,9 +42,13 @@ public:
                         const std::vector<MetricSample>& samples,
                         std::string& error);
 
+    // Deletes samples and rollups older than `days` days.
+    bool purgeOlderThan(int days, std::string& error);
+
 private:
     std::string connection_string_;
     std::unique_ptr<pqxx::connection> connection_;
+    std::mutex mutex_;
 };
 
 }  // namespace daemon_agent

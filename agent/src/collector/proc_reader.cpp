@@ -184,16 +184,11 @@ bool ProcReader::readNetwork(NetworkMetrics& out, const std::string& path) {
 
     NetworkMetrics metrics;
     std::string_view content(buffer);
-    int line_index = 0;
     while (!content.empty()) {
         std::string_view line = nextLine(content);
-        ++line_index;
-        if (line_index <= 2) {
-            continue;  // Two header lines precede the interface rows.
-        }
         std::size_t colon = line.find(':');
         if (colon == std::string_view::npos) {
-            continue;
+            continue;  // Header lines have no ':' and are skipped.
         }
 
         NetInterfaceMetrics iface;

@@ -20,7 +20,13 @@ std::uint64_t readBytes(const json::Value& object, const char* key) {
         return 0;
     }
     const double number = value->asNumber();
-    return number > 0.0 ? static_cast<std::uint64_t>(number) : 0;
+    if (number <= 0.0) {
+        return 0;
+    }
+    if (number >= 9.0e18) {
+        return static_cast<std::uint64_t>(9.0e18);
+    }
+    return static_cast<std::uint64_t>(number);
 }
 
 }  // namespace
@@ -45,6 +51,12 @@ bool parseLogEntries(const json::Value& document,
         entry.destination = readString(item, "destination");
         entry.status = readString(item, "status");
         entry.bytes = readBytes(item, "bytes");
+
+        // A record without a timestamp or level is considered malformed.
+        if (entry.timestamp.empty() || entry.level.empty()) {
+            error = "log record is missing timestamp or level";
+            return false;
+        }
         out.push_back(std::move(entry));
     }
     return true;

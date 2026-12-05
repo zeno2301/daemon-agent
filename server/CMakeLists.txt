@@ -1,5 +1,5 @@
 # Dependencies are provided by system packages:
-#   apt install libboost-all-dev libpqxx-dev
+#   apt install libboost-all-dev libpqxx-dev libssl-dev
 find_package(Boost REQUIRED COMPONENTS system)
 find_package(Threads REQUIRED)
 find_package(libpqxx REQUIRED)
@@ -25,4 +25,6 @@ target_link_libraries(daemon-agent-server
         Boost::system
         Threads::Threads
         libpqxx::pqxx
+        OpenSSL::SSL
+        OpenSSL::Crypto
 )

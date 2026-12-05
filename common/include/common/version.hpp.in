@@ -1,0 +1,8 @@
+#pragma once
+
+namespace daemon_agent {
+
+inline constexpr const char* kVersion = "@PROJECT_VERSION@";
+inline constexpr const char* kVersionString = "@PROJECT_VERSION@";
+
+}  // namespace daemon_agent

@@ -1,0 +1,110 @@
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "common/log_parser.hpp"
+#include "common/log_record.hpp"
+#include "db/metrics_store.hpp"
+#include "ingest/snapshot.hpp"
+#include "json/json.hpp"
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool condition, const std::string& name) {
+    if (condition) {
+        std::cout << "[PASS] " << name << "\n";
+    } else {
+        std::cout << "[FAIL] " << name << "\n";
+        ++g_failures;
+    }
+}
+
+void testJson() {
+    using daemon_agent::json::Value;
+    Value value;
+    std::string error;
+
+    check(daemon_agent::json::parse("{\"a\":1,\"b\":[true,null,\"x\"]}", value,
+                                    error),
+          "json: parses nested document");
+    const Value* a = value.find("a");
+    check(a != nullptr && a->isNumber() && a->asNumber() == 1.0,
+          "json: reads number field");
+
+    check(!daemon_agent::json::parse("{", value, error),
+          "json: rejects truncated input");
+
+    std::string deep(500, '[');
+    deep += std::string(500, ']');
+    check(!daemon_agent::json::parse(deep, value, error),
+          "json: rejects excessive nesting");
+}
+
+void testLogParser() {
+    daemon_agent::LogParser parser;
+    daemon_agent::LogRecord record;
+    const std::string line =
+        "2026-12-05T10:15:30Z INFO  [net] 10.0.0.1:443 -> 10.0.0.2:51234 200 "
+        "1024";
+
+    check(parser.parseLine(line, record), "log parser: accepts a valid line");
+    check(record.level == daemon_agent::LogLevel::Info,
+          "log parser: reads level");
+    check(record.source == "10.0.0.1:443", "log parser: reads source");
+    check(record.bytes == 1024, "log parser: reads bytes");
+
+    check(!parser.parseLine("garbage", record),
+          "log parser: rejects a malformed line");
+}
+
+void testFlatten() {
+    daemon_agent::json::Value snapshot;
+    std::string error;
+    const std::string doc =
+        "{\"cpu\":{\"aggregate\":{\"user\":10},\"cores\":[{\"user\":5}]},"
+        "\"memory\":{\"total_kb\":100},"
+        "\"network\":{\"interfaces\":[{\"name\":\"eth0\",\"rx_bytes\":7}]},"
+        "\"load\":{\"load1\":0.5}}";
+    check(daemon_agent::json::parse(doc, snapshot, error),
+          "flatten: parses input");
+
+    std::vector<daemon_agent::MetricSample> samples;
+    check(daemon_agent::flattenSnapshot(snapshot, samples), "flatten: succeeds");
+
+    bool found_cpu_user = false;
+    bool found_core = false;
+    bool found_iface = false;
+    for (const daemon_agent::MetricSample& sample : samples) {
+        if (sample.metric == "cpu_user" && sample.value == 10.0) {
+            found_cpu_user = true;
+        }
+        if (sample.metric == "cpu_core_user" &&
+            sample.labels.find("core") != std::string::npos) {
+            found_core = true;
+        }
+        if (sample.metric == "network_rx_bytes" &&
+            sample.labels.find("eth0") != std::string::npos) {
+            found_iface = true;
+        }
+    }
+    check(found_cpu_user, "flatten: produces cpu_user");
+    check(found_core, "flatten: labels cpu cores");
+    check(found_iface, "flatten: labels network interfaces");
+}
+
+}  // namespace
+
+int main() {
+    testJson();
+    testLogParser();
+    testFlatten();
+
+    if (g_failures == 0) {
+        std::cout << "all tests passed\n";
+        return 0;
+    }
+    std::cout << g_failures << " test(s) failed\n";
+    return 1;
+}

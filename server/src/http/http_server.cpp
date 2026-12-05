@@ -1,7 +1,6 @@
 #include "http/http_server.hpp"
 
 #include <boost/asio/read.hpp>
-#include <boost/asio/read_until.hpp>
 #include <boost/asio/write.hpp>
 
 #include <algorithm>
@@ -26,12 +25,18 @@ std::string statusText(int status) {
             return "No Content";
         case 400:
             return "Bad Request";
+        case 401:
+            return "Unauthorized";
         case 404:
             return "Not Found";
         case 405:
             return "Method Not Allowed";
+        case 408:
+            return "Request Timeout";
         case 413:
             return "Payload Too Large";
+        case 431:
+            return "Request Header Fields Too Large";
         case 500:
             return "Internal Server Error";
         default:
@@ -46,13 +51,233 @@ std::string toLower(std::string s) {
     return s;
 }
 
+std::string trim(const std::string& s) {
+    const std::size_t begin = s.find_first_not_of(" 	");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = s.find_last_not_of(" 	");
+    return s.substr(begin, end - begin + 1);
+}
+
 }  // namespace
+
+// ---- HttpConnectionT ----
+
+template <typename Stream>
+HttpConnectionT<Stream>::HttpConnectionT(Stream stream,
+                                         std::string remote_address,
+                                         HttpLimits limits,
+                                         RequestHandler handler)
+    : stream_(std::move(stream)),
+      timer_(stream_.get_executor()),
+      limits_(limits),
+      handler_(std::move(handler)) {
+    request_.remote_address = std::move(remote_address);
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::start() {
+    readHeaderChunk();
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::armTimer() {
+    timer_.expires_after(limits_.timeout);
+    auto self = this->shared_from_this();
+    timer_.async_wait([self](const boost::system::error_code& ec) {
+        self->onTimeout(ec);
+    });
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::onTimeout(const boost::system::error_code& ec) {
+    if (ec == boost::asio::error::operation_aborted) {
+        return;  // cancelled because an operation completed in time
+    }
+    close();
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::readHeaderChunk() {
+    armTimer();
+    auto self = this->shared_from_this();
+    stream_.async_read_some(
+        boost::asio::buffer(chunk_),
+        [self](const boost::system::error_code& ec, std::size_t bytes) {
+            if (ec) {
+                self->close();
+                return;
+            }
+            self->header_buffer_.append(self->chunk_.data(), bytes);
+            if (self->header_buffer_.size() > self->limits_.max_header_bytes) {
+                self->sendErrorAndClose(431,
+                                        "request header fields too large");
+                return;
+            }
+            const std::size_t end = self->header_buffer_.find("\r\n\r\n");
+            if (end == std::string::npos) {
+                self->readHeaderChunk();
+                return;
+            }
+            std::string headers = self->header_buffer_.substr(0, end + 4);
+            self->body_buffer_ = self->header_buffer_.substr(end + 4);
+            self->header_buffer_.clear();
+            self->parseHeaders(headers);
+            self->readBody(self->content_length_);
+        });
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::parseHeaders(const std::string& headers) {
+    // Request line: "<METHOD> <PATH> <VERSION>".
+    const std::size_t line_end = headers.find("\r\n");
+    const std::string request_line =
+        headers.substr(0, line_end == std::string::npos ? headers.size()
+                                                        : line_end);
+    std::istringstream line_stream(request_line);
+    std::string version;
+    line_stream >> request_.method >> request_.path >> version;
+
+    content_length_ = 0;
+    bool length_overflow = false;
+
+    std::size_t pos =
+        (line_end == std::string::npos) ? headers.size() : line_end + 2;
+    while (pos < headers.size()) {
+        std::size_t eol = headers.find("\r\n", pos);
+        if (eol == std::string::npos) {
+            eol = headers.size();
+        }
+        const std::string line = headers.substr(pos, eol - pos);
+        pos = eol + 2;
+
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos) {
+            continue;
+        }
+        const std::string name = toLower(trim(line.substr(0, colon)));
+        const std::string value = trim(line.substr(colon + 1));
+
+        if (name == "content-length") {
+            std::size_t length = 0;
+            for (char c : value) {
+                if (c < '0' || c > '9') {
+                    length_overflow = true;
+                    break;
+                }
+                const std::size_t next =
+                    length * 10 + static_cast<std::size_t>(c - '0');
+                if (next < length) {  // wrapped around
+                    length_overflow = true;
+                    break;
+                }
+                length = next;
+            }
+            content_length_ = length;
+        } else if (name == "authorization") {
+            request_.authorization = value;
+        }
+    }
+
+    // An unparsable Content-Length is treated as an oversized body so the
+    // connection is rejected rather than read indefinitely.
+    if (length_overflow) {
+        content_length_ = limits_.max_body_bytes + 1;
+    }
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::readBody(std::size_t content_length) {
+    if (content_length > limits_.max_body_bytes) {
+        sendErrorAndClose(413, "payload too large");
+        return;
+    }
+
+    if (body_buffer_.size() >= content_length) {
+        request_.body.assign(body_buffer_.data(), content_length);
+        body_buffer_.clear();
+        handleRequest();
+        return;
+    }
+
+    request_.body = std::move(body_buffer_);
+    body_buffer_.clear();
+
+    const std::size_t remaining = content_length - request_.body.size();
+    armTimer();
+    auto self = this->shared_from_this();
+    boost::asio::async_read(
+        stream_,
+        boost::asio::dynamic_buffer(request_.body, limits_.max_body_bytes),
+        boost::asio::transfer_exactly(remaining),
+        [self](const boost::system::error_code& ec, std::size_t) {
+            if (ec) {
+                self->close();
+                return;
+            }
+            self->handleRequest();
+        });
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::handleRequest() {
+    response_ = handler_(request_);
+    buildResponse();
+    writeAndClose();
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::buildResponse() {
+    response_buffer_.clear();
+    response_buffer_ += "HTTP/1.1 " + std::to_string(response_.status) + " " +
+                        statusText(response_.status) + "\r\n";
+    response_buffer_ += "Content-Type: " + response_.content_type + "\r\n";
+    response_buffer_ +=
+        "Content-Length: " + std::to_string(response_.body.size()) + "\r\n";
+    response_buffer_ += "Connection: close\r\n\r\n";
+    response_buffer_ += response_.body;
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::writeAndClose() {
+    armTimer();
+    auto self = this->shared_from_this();
+    boost::asio::async_write(
+        stream_, boost::asio::buffer(response_buffer_),
+        [self](const boost::system::error_code&, std::size_t) {
+            self->close();
+        });
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::sendErrorAndClose(int status,
+                                                const std::string& message) {
+    response_.status = status;
+    response_.content_type = "application/json";
+    response_.body = "{\"error\":\"" + message + "\"}";
+    buildResponse();
+    writeAndClose();
+}
+
+template <typename Stream>
+void HttpConnectionT<Stream>::close() {
+    boost::system::error_code ec;
+    timer_.cancel(ec);
+    stream_.lowest_layer().shutdown(
+        boost::asio::ip::tcp::socket::shutdown_both, ec);
+    stream_.lowest_layer().close(ec);
+}
+
+template class HttpConnectionT<TcpStream>;
+template class HttpConnectionT<TlsStream>;
 
 // ---- HttpServer ----
 
 HttpServer::HttpServer(boost::asio::io_context& io, const std::string& address,
-                       unsigned short port, RequestHandler handler)
-    : acceptor_(io), handler_(std::move(handler)) {
+                       unsigned short port, HttpLimits limits,
+                       RequestHandler handler)
+    : acceptor_(io), limits_(limits), handler_(std::move(handler)) {
     const boost::asio::ip::tcp::endpoint endpoint(
         boost::asio::ip::make_address(address), port);
     acceptor_.open(endpoint.protocol());
@@ -69,10 +294,17 @@ unsigned short HttpServer::port() const {
 
 void HttpServer::doAccept() {
     acceptor_.async_accept(
-        [this](const boost::system::error_code& ec,
-               boost::asio::ip::tcp::socket socket) {
+        [this](const boost::system::error_code& ec, TcpStream socket) {
             if (!ec) {
-                std::make_shared<HttpConnection>(std::move(socket), handler_)
+                std::string remote;
+                boost::system::error_code ep_ec;
+                const boost::asio::ip::tcp::endpoint endpoint =
+                    socket.remote_endpoint(ep_ec);
+                if (!ep_ec) {
+                    remote = endpoint.address().to_string();
+                }
+                std::make_shared<HttpConnectionT<TcpStream>>(
+                    std::move(socket), std::move(remote), limits_, handler_)
                     ->start();
             }
             if (acceptor_.is_open()) {
@@ -81,133 +313,59 @@ void HttpServer::doAccept() {
         });
 }
 
-// ---- HttpConnection ----
+// ---- HttpsServer ----
 
-HttpConnection::HttpConnection(boost::asio::ip::tcp::socket socket,
-                               HttpServer::RequestHandler handler)
-    : socket_(std::move(socket)), handler_(std::move(handler)) {
-    boost::system::error_code ec;
-    const boost::asio::ip::tcp::endpoint endpoint =
-        socket_.remote_endpoint(ec);
-    if (!ec) {
-        request_.remote_address = endpoint.address().to_string();
-    }
+HttpsServer::HttpsServer(boost::asio::io_context& io,
+                         const std::string& address, unsigned short port,
+                         HttpLimits limits, boost::asio::ssl::context& ssl,
+                         RequestHandler handler)
+    : acceptor_(io),
+      ssl_(ssl),
+      limits_(limits),
+      handler_(std::move(handler)) {
+    const boost::asio::ip::tcp::endpoint endpoint(
+        boost::asio::ip::make_address(address), port);
+    acceptor_.open(endpoint.protocol());
+    acceptor_.set_option(boost::asio::ip::tcp::acceptor::reuse_address(true));
+    acceptor_.bind(endpoint);
+    acceptor_.listen();
 }
 
-void HttpConnection::start() { doReadHeaders(); }
+void HttpsServer::start() { doAccept(); }
 
-void HttpConnection::doReadHeaders() {
-    auto self = shared_from_this();
-    boost::asio::async_read_until(
-        socket_, buffer_, "\r\n\r\n",
-        [self](const boost::system::error_code& ec, std::size_t bytes) {
-            if (ec) {
-                self->close();
-                return;
+unsigned short HttpsServer::port() const {
+    return acceptor_.local_endpoint().port();
+}
+
+void HttpsServer::doAccept() {
+    acceptor_.async_accept(
+        [this](const boost::system::error_code& ec, TcpStream socket) {
+            if (!ec) {
+                std::string remote;
+                boost::system::error_code ep_ec;
+                const boost::asio::ip::tcp::endpoint endpoint =
+                    socket.remote_endpoint(ep_ec);
+                if (!ep_ec) {
+                    remote = endpoint.address().to_string();
+                }
+
+                auto tls = std::make_shared<TlsStream>(std::move(socket), ssl_);
+                tls->async_handshake(
+                    boost::asio::ssl::stream_base::server,
+                    [this, tls, remote = std::move(remote)](
+                        const boost::system::error_code& hs_ec) mutable {
+                        if (!hs_ec) {
+                            std::make_shared<HttpConnectionT<TlsStream>>(
+                                std::move(*tls), std::move(remote), limits_,
+                                handler_)
+                                ->start();
+                        }
+                    });
             }
-            std::istream stream(&self->buffer_);
-            std::string headers;
-            headers.resize(bytes);
-            stream.read(&headers[0], static_cast<std::streamsize>(bytes));
-            self->parseHeaders(headers);
-            self->readBody(self->content_length_);
-        });
-}
-
-void HttpConnection::parseHeaders(const std::string& headers) {
-    // Request line: "<METHOD> <PATH> <VERSION>".
-    const std::size_t line_end = headers.find("\r\n");
-    const std::string request_line =
-        headers.substr(0, line_end == std::string::npos ? headers.size()
-                                                        : line_end);
-
-    std::istringstream line_stream(request_line);
-    std::string version;
-    line_stream >> request_.method >> request_.path >> version;
-
-    // Content-Length, matched case-insensitively.
-    content_length_ = 0;
-    const std::string lower = toLower(headers);
-    const std::string key = "content-length:";
-    std::size_t pos = lower.find(key);
-    if (pos != std::string::npos) {
-        pos += key.size();
-        while (pos < headers.size() &&
-               (headers[pos] == ' ' || headers[pos] == '	')) {
-            ++pos;
-        }
-        while (pos < headers.size() && headers[pos] >= '0' &&
-               headers[pos] <= '9') {
-            content_length_ =
-                content_length_ * 10 + static_cast<std::size_t>(headers[pos] - '0');
-            ++pos;
-        }
-    }
-}
-
-void HttpConnection::readBody(std::size_t content_length) {
-    const std::size_t buffered = buffer_.size();
-
-    if (buffered >= content_length) {
-        request_.body.resize(content_length);
-        if (content_length > 0) {
-            std::istream stream(&buffer_);
-            stream.read(&request_.body[0],
-                        static_cast<std::streamsize>(content_length));
-        }
-        handleRequest();
-        return;
-    }
-
-    request_.body.resize(buffered);
-    if (buffered > 0) {
-        std::istream stream(&buffer_);
-        stream.read(&request_.body[0], static_cast<std::streamsize>(buffered));
-    }
-
-    const std::size_t remaining = content_length - buffered;
-    auto self = shared_from_this();
-    boost::asio::async_read(
-        socket_, buffer_, boost::asio::transfer_exactly(remaining),
-        [self, remaining](const boost::system::error_code& ec, std::size_t) {
-            if (ec) {
-                self->close();
-                return;
+            if (acceptor_.is_open()) {
+                doAccept();
             }
-            std::istream stream(&self->buffer_);
-            std::string rest;
-            rest.resize(remaining);
-            stream.read(&rest[0], static_cast<std::streamsize>(remaining));
-            self->request_.body += rest;
-            self->handleRequest();
         });
-}
-
-void HttpConnection::handleRequest() {
-    response_ = handler_(request_);
-    buildResponse();
-
-    auto self = shared_from_this();
-    boost::asio::async_write(
-        socket_, boost::asio::buffer(response_buffer_),
-        [self](const boost::system::error_code&, std::size_t) { self->close(); });
-}
-
-void HttpConnection::buildResponse() {
-    response_buffer_.clear();
-    response_buffer_ += "HTTP/1.1 " + std::to_string(response_.status) + " " +
-                        statusText(response_.status) + "\r\n";
-    response_buffer_ += "Content-Type: " + response_.content_type + "\r\n";
-    response_buffer_ +=
-        "Content-Length: " + std::to_string(response_.body.size()) + "\r\n";
-    response_buffer_ += "Connection: close\r\n\r\n";
-    response_buffer_ += response_.body;
-}
-
-void HttpConnection::close() {
-    boost::system::error_code ec;
-    socket_.shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
-    socket_.close(ec);
 }
 
 }  // namespace daemon_agent

@@ -1,9 +1,23 @@
 #include "db/log_store.hpp"
 
 #include <exception>
+#include <string_view>
 #include <utility>
 
 namespace daemon_agent {
+namespace {
+
+// Bounds stored text fields to keep individual rows small.
+constexpr std::size_t kMaxFieldLength = 512;
+
+std::string limitLength(std::string_view value) {
+    if (value.size() <= kMaxFieldLength) {
+        return std::string(value);
+    }
+    return std::string(value.substr(0, kMaxFieldLength));
+}
+
+}  // namespace
 
 LogStore::LogStore(std::string connection_string)
     : connection_string_(std::move(connection_string)) {}
@@ -11,6 +25,7 @@ LogStore::LogStore(std::string connection_string)
 LogStore::~LogStore() = default;
 
 bool LogStore::connect(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
     try {
         connection_ = std::make_unique<pqxx::connection>(connection_string_);
         if (!connection_->is_open()) {
@@ -27,6 +42,7 @@ bool LogStore::connect(std::string& error) {
 }
 
 bool LogStore::ensureSchema(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!connection_) {
         error = "not connected";
         return false;
@@ -38,7 +54,7 @@ bool LogStore::ensureSchema(std::string& error) {
             "  id          BIGSERIAL PRIMARY KEY,"
             "  ts          TIMESTAMPTZ NOT NULL DEFAULT now(),"
             "  host        TEXT        NOT NULL,"
-            "  log_time    TEXT,"
+            "  log_time    TIMESTAMPTZ,"
             "  level       TEXT,"
             "  component   TEXT,"
             "  source      TEXT,"
@@ -72,23 +88,27 @@ bool LogStore::ensureSchema(std::string& error) {
 bool LogStore::insertLogs(const std::string& host,
                           const std::vector<LogEntry>& entries,
                           std::string& error) {
+    if (entries.empty()) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!connection_) {
         error = "not connected";
         return false;
     }
-    if (entries.empty()) {
-        return true;
-    }
     try {
         pqxx::work txn(*connection_);
         for (const LogEntry& entry : entries) {
+            const std::string level = limitLength(entry.level);
             txn.exec_params(
                 "INSERT INTO network_logs "
                 "  (host, log_time, level, component, source, destination, "
                 "   status, bytes) "
-                "VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-                host, entry.timestamp, entry.level, entry.component,
-                entry.source, entry.destination, entry.status,
+                "VALUES ($1, NULLIF($2, '')::timestamptz, $3, $4, $5, $6, $7, "
+                "        $8)",
+                host, limitLength(entry.timestamp), level,
+                limitLength(entry.component), limitLength(entry.source),
+                limitLength(entry.destination), limitLength(entry.status),
                 static_cast<long long>(entry.bytes));
 
             txn.exec_params(
@@ -99,8 +119,35 @@ bool LogStore::insertLogs(const std::string& host,
                 "  log_count   = network_logs_rollup_1m.log_count + 1, "
                 "  total_bytes = network_logs_rollup_1m.total_bytes + "
                 "                EXCLUDED.total_bytes",
-                host, entry.level, static_cast<long long>(entry.bytes));
+                host, level, static_cast<long long>(entry.bytes));
         }
+        txn.commit();
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    return true;
+}
+
+bool LogStore::purgeOlderThan(int days, std::string& error) {
+    if (days <= 0) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!connection_) {
+        error = "not connected";
+        return false;
+    }
+    try {
+        pqxx::work txn(*connection_);
+        txn.exec_params(
+            "DELETE FROM network_logs "
+            "WHERE ts < now() - make_interval(days => $1)",
+            days);
+        txn.exec_params(
+            "DELETE FROM network_logs_rollup_1m "
+            "WHERE bucket < now() - make_interval(days => $1)",
+            days);
         txn.commit();
     } catch (const std::exception& e) {
         error = e.what();

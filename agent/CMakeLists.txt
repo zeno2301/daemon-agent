@@ -1,4 +1,4 @@
-# System dependencies (installed via apt: libboost-all-dev, libpqxx-dev).
+# System dependencies (installed via apt: libboost-all-dev libssl-dev).
 find_package(Boost REQUIRED COMPONENTS system)
 find_package(Threads REQUIRED)
 
@@ -22,4 +22,6 @@ target_link_libraries(daemon-agent
         common
         Boost::system
         Threads::Threads
+        OpenSSL::SSL
+        OpenSSL::Crypto
 )

@@ -11,6 +11,7 @@ MetricsStore::MetricsStore(std::string connection_string)
 MetricsStore::~MetricsStore() = default;
 
 bool MetricsStore::connect(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
     try {
         connection_ = std::make_unique<pqxx::connection>(connection_string_);
         if (!connection_->is_open()) {
@@ -27,6 +28,7 @@ bool MetricsStore::connect(std::string& error) {
 }
 
 bool MetricsStore::ensureSchema(std::string& error) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!connection_) {
         error = "not connected";
         return false;
@@ -71,12 +73,13 @@ bool MetricsStore::ensureSchema(std::string& error) {
 bool MetricsStore::insertSnapshot(const std::string& host,
                                    const std::vector<MetricSample>& samples,
                                    std::string& error) {
+    if (samples.empty()) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
     if (!connection_) {
         error = "not connected";
         return false;
-    }
-    if (samples.empty()) {
-        return true;
     }
     try {
         pqxx::work txn(*connection_);
@@ -104,6 +107,33 @@ bool MetricsStore::insertSnapshot(const std::string& host,
                 "                          EXCLUDED.value_max)",
                 host, sample.metric, sample.labels, sample.value);
         }
+        txn.commit();
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+    return true;
+}
+
+bool MetricsStore::purgeOlderThan(int days, std::string& error) {
+    if (days <= 0) {
+        return true;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!connection_) {
+        error = "not connected";
+        return false;
+    }
+    try {
+        pqxx::work txn(*connection_);
+        txn.exec_params(
+            "DELETE FROM metrics_samples "
+            "WHERE ts < now() - make_interval(days => $1)",
+            days);
+        txn.exec_params(
+            "DELETE FROM metrics_rollup_1m "
+            "WHERE bucket < now() - make_interval(days => $1)",
+            days);
         txn.commit();
     } catch (const std::exception& e) {
         error = e.what();

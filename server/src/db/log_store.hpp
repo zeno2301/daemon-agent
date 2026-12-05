@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -21,7 +22,8 @@ struct LogEntry {
 };
 
 // Persists network log records into PostgreSQL and maintains a one-minute
-// count/bytes rollup. All methods report failures through `error`.
+// count/bytes rollup. Thread-safe: the single libpqxx connection is guarded by
+// a mutex. All methods report failures through `error`.
 class LogStore {
 public:
     explicit LogStore(std::string connection_string);
@@ -38,9 +40,13 @@ public:
                     const std::vector<LogEntry>& entries,
                     std::string& error);
 
+    // Deletes logs and rollups older than `days` days.
+    bool purgeOlderThan(int days, std::string& error);
+
 private:
     std::string connection_string_;
     std::unique_ptr<pqxx::connection> connection_;
+    std::mutex mutex_;
 };
 
 }  // namespace daemon_agent

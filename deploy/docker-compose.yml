@@ -3,27 +3,31 @@
 #   PostgreSQL stores the time-series samples written by daemon-agent-server.
 #   Grafana reads the same database and renders the dashboards.
 #
+# Credentials are taken from the environment (or a .env file) with insecure
+# defaults meant for local development only. Ports are bound to 127.0.0.1 so
+# the services are not exposed on the network.
+#
 # Usage (from the `deploy` directory):
 #   docker compose up -d
 #
-#   PostgreSQL: localhost:5432  (db=metrics, user=daemon_agent)
-#   Grafana:    http://localhost:3000  (admin / admin)
+#   PostgreSQL: 127.0.0.1:5432  (db=$POSTGRES_DB, user=$POSTGRES_USER)
+#   Grafana:    http://127.0.0.1:3000
 services:
   postgres:
     image: postgres:16
     container_name: daemon-agent-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: daemon_agent
-      POSTGRES_PASSWORD: daemon_agent
-      POSTGRES_DB: metrics
+      POSTGRES_USER: ${POSTGRES_USER:-daemon_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-daemon_agent}
+      POSTGRES_DB: ${POSTGRES_DB:-metrics}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U daemon_agent -d metrics"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-daemon_agent} -d ${POSTGRES_DB:-metrics}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -36,11 +40,15 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_SECURITY_ADMIN_USER: ${GF_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GF_ADMIN_PASSWORD:-admin}
       GF_USERS_ALLOW_SIGN_UP: "false"
+      # Consumed by the provisioned PostgreSQL datasource.
+      DAEMON_AGENT_DB_USER: ${POSTGRES_USER:-daemon_agent}
+      DAEMON_AGENT_DB_NAME: ${POSTGRES_DB:-metrics}
+      DAEMON_AGENT_DB_PASSWORD: ${POSTGRES_PASSWORD:-daemon_agent}
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro

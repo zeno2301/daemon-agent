@@ -20,7 +20,22 @@ Daemon::Daemon(AgentConfig config)
       io_(),
       signals_(io_, SIGINT, SIGTERM),
       timer_(io_),
-      log_tailer_(config_.log_path) {}
+      log_tailer_(config_.log_path) {
+    if (config_.tls) {
+        namespace ssl = boost::asio::ssl;
+        ssl_ctx_.set_options(ssl::context::default_workarounds |
+                             ssl::context::no_sslv2 |
+                             ssl::context::no_sslv3);
+        if (!config_.tls_ca.empty()) {
+            ssl_ctx_.load_verify_file(config_.tls_ca);
+            ssl_ctx_.set_verify_mode(ssl::verify_peer);
+        } else {
+            std::cerr << "daemon-agent: warning: TLS enabled without tls_ca; "
+                         "server certificate verification is disabled\n";
+            ssl_ctx_.set_verify_mode(ssl::verify_none);
+        }
+    }
+}
 
 int Daemon::run() {
     signals_.async_wait([this](const boost::system::error_code& ec, int signum) {
@@ -31,8 +46,9 @@ int Daemon::run() {
         }
     });
 
-    std::cout << "daemon-agent: sending to " << config_.server_host << ":"
-              << config_.server_port << config_.metrics_path << " every "
+    std::cout << "daemon-agent: sending to "
+              << (config_.tls ? "https://" : "http://") << config_.server_host
+              << ":" << config_.server_port << config_.metrics_path << " every "
               << config_.interval_seconds << "s\n";
     if (!config_.log_path.empty()) {
         std::cout << "daemon-agent: tailing logs from " << config_.log_path
@@ -61,22 +77,7 @@ void Daemon::onTick() {
 }
 
 void Daemon::sendSnapshot(const MetricsSnapshot& snapshot) {
-    std::string body = toJson(snapshot);
-
-    auto client = std::make_shared<AsyncHttpClient>(io_, config_.server_host,
-                                                    config_.server_port);
-    client->post(config_.metrics_path, "application/json", std::move(body),
-                 [client](AsyncHttpClient::Response response) {
-                     if (response.ok && response.status >= 200 &&
-                         response.status < 300) {
-                         std::cout << "daemon-agent: metrics sent (HTTP "
-                                   << response.status << ")\n";
-                     } else {
-                         std::cerr << "daemon-agent: send failed (ok="
-                                   << response.ok
-                                   << ", status=" << response.status << ")\n";
-                     }
-                 });
+    sendJson(config_.metrics_path, toJson(snapshot), "metrics");
 }
 
 void Daemon::collectAndSendLogs() {
@@ -100,24 +101,34 @@ void Daemon::collectAndSendLogs() {
     if (records.empty()) {
         return;
     }
-    sendLogs(toJsonArray(records));
+    sendJson(config_.logs_path, toJsonArray(records), "logs");
 }
 
-void Daemon::sendLogs(const std::string& body) {
-    auto client = std::make_shared<AsyncHttpClient>(io_, config_.server_host,
-                                                    config_.server_port);
-    client->post(config_.logs_path, "application/json", body,
-                 [client](AsyncHttpClient::Response response) {
-                     if (response.ok && response.status >= 200 &&
-                         response.status < 300) {
-                         std::cout << "daemon-agent: logs sent (HTTP "
-                                   << response.status << ")\n";
-                     } else {
-                         std::cerr << "daemon-agent: log send failed (ok="
-                                   << response.ok
-                                   << ", status=" << response.status << ")\n";
-                     }
-                 });
+void Daemon::sendJson(const std::string& path, std::string body,
+                      const std::string& label) {
+    auto onResponse = [label](auto response) {
+        if (response.ok && response.status >= 200 && response.status < 300) {
+            std::cout << "daemon-agent: " << label << " sent (HTTP "
+                      << response.status << ")\n";
+        } else {
+            std::cerr << "daemon-agent: " << label << " send failed (ok="
+                      << response.ok << ", status=" << response.status << ")\n";
+        }
+    };
+
+    if (config_.tls) {
+        AsyncHttpsClient::StreamType stream(io_, ssl_ctx_);
+        auto client = std::make_shared<AsyncHttpsClient>(
+            io_, std::move(stream), config_.server_host, config_.server_port);
+        client->post(path, "application/json", std::move(body),
+                     config_.auth_token, onResponse);
+    } else {
+        auto client = std::make_shared<AsyncHttpClient>(
+            io_, boost::asio::ip::tcp::socket(io_), config_.server_host,
+            config_.server_port);
+        client->post(path, "application/json", std::move(body),
+                     config_.auth_token, onResponse);
+    }
 }
 
 }  // namespace daemon_agent

@@ -14,11 +14,20 @@ struct AgentConfig {
 
     // Path to the network log file to tail. Empty disables log collection.
     std::string log_path;
+
+    // Optional shared token sent as the Authorization header.
+    std::string auth_token;
+
+    // Use TLS for the connection to the server.
+    bool tls = false;
+    // PEM file with the CA certificate used to verify the server. When empty,
+    // server certificate verification is disabled.
+    std::string tls_ca;
 };
 
 // Loads configuration from `path`. Recognised keys:
 //   server_host, server_port, metrics_path, logs_path, interval_seconds,
-//   log_path.
+//   log_path, auth_token, tls, tls_ca.
 // Unknown keys and invalid values are reported through `error`.
 // Returns false on I/O failure or invalid content.
 bool loadConfig(const std::string& path, AgentConfig& out, std::string& error);

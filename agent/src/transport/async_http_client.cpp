@@ -11,16 +11,22 @@
 
 namespace daemon_agent {
 
-AsyncHttpClient::AsyncHttpClient(boost::asio::io_context& io, std::string host,
-                                 std::string port)
+template <typename Stream>
+AsyncHttpClientT<Stream>::AsyncHttpClientT(boost::asio::io_context& io,
+                                           Stream stream, std::string host,
+                                           std::string port)
     : io_(io),
       resolver_(io),
-      socket_(io),
+      stream_(std::move(stream)),
       host_(std::move(host)),
       port_(std::move(port)) {}
 
-void AsyncHttpClient::post(std::string path, std::string content_type,
-                           std::string body, Handler handler) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::post(std::string path,
+                                    std::string content_type,
+                                    std::string body,
+                                    std::string authorization,
+                                    Handler handler) {
     handler_ = std::move(handler);
 
     request_.clear();
@@ -30,10 +36,13 @@ void AsyncHttpClient::post(std::string path, std::string content_type,
     request_ += "Host: " + host_ + ":" + port_ + "\r\n";
     request_ += "Content-Type: " + content_type + "\r\n";
     request_ += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    if (!authorization.empty()) {
+        request_ += "Authorization: " + authorization + "\r\n";
+    }
     request_ += "Connection: close\r\n\r\n";
     request_ += body;
 
-    auto self = shared_from_this();
+    auto self = this->shared_from_this();
     resolver_.async_resolve(
         host_, port_,
         [self](const boost::system::error_code& ec,
@@ -42,51 +51,75 @@ void AsyncHttpClient::post(std::string path, std::string content_type,
         });
 }
 
-void AsyncHttpClient::onResolve(
+template <typename Stream>
+void AsyncHttpClientT<Stream>::onResolve(
     const boost::system::error_code& ec,
     boost::asio::ip::tcp::resolver::results_type results) {
     if (ec) {
         finish(false, 0, {});
         return;
     }
-    auto self = shared_from_this();
+    auto self = this->shared_from_this();
     boost::asio::async_connect(
-        socket_, results,
+        stream_.lowest_layer(), results,
         [self](const boost::system::error_code& connect_ec,
                const boost::asio::ip::tcp::endpoint&) {
             self->onConnect(connect_ec);
         });
 }
 
-void AsyncHttpClient::onConnect(const boost::system::error_code& ec) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::onConnect(
+    const boost::system::error_code& ec) {
     if (ec) {
         finish(false, 0, {});
         return;
     }
-    auto self = shared_from_this();
+
+    if constexpr (kIsTls) {
+        auto self = this->shared_from_this();
+        stream_.async_handshake(
+            boost::asio::ssl::stream_base::client,
+            [self](const boost::system::error_code& hs_ec) {
+                if (hs_ec) {
+                    self->finish(false, 0, {});
+                    return;
+                }
+                self->writeRequest();
+            });
+    } else {
+        writeRequest();
+    }
+}
+
+template <typename Stream>
+void AsyncHttpClientT<Stream>::writeRequest() {
+    auto self = this->shared_from_this();
     boost::asio::async_write(
-        socket_, boost::asio::buffer(request_),
+        stream_, boost::asio::buffer(request_),
         [self](const boost::system::error_code& write_ec, std::size_t bytes) {
             self->onWrite(write_ec, bytes);
         });
 }
 
-void AsyncHttpClient::onWrite(const boost::system::error_code& ec,
-                              std::size_t /*bytes*/) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::onWrite(const boost::system::error_code& ec,
+                                       std::size_t /*bytes*/) {
     if (ec) {
         finish(false, 0, {});
         return;
     }
-    auto self = shared_from_this();
+    auto self = this->shared_from_this();
     boost::asio::async_read_until(
-        socket_, response_buffer_, "\r\n",
+        stream_, response_buffer_, "\r\n",
         [self](const boost::system::error_code& read_ec, std::size_t bytes) {
             self->onReadStatus(read_ec, bytes);
         });
 }
 
-void AsyncHttpClient::onReadStatus(const boost::system::error_code& ec,
-                                   std::size_t /*bytes*/) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::onReadStatus(
+    const boost::system::error_code& ec, std::size_t /*bytes*/) {
     if (ec) {
         finish(false, 0, {});
         return;
@@ -98,27 +131,27 @@ void AsyncHttpClient::onReadStatus(const boost::system::error_code& ec,
         status_line_.pop_back();
     }
 
-    // The server closes the connection (Connection: close), so read to EOF.
-    auto self = shared_from_this();
+    // The server closes the connection (Connection: close), so read to EOF,
+    // bounded by kMaxResponseBytes to avoid unbounded growth.
+    body_.clear();
+    auto self = this->shared_from_this();
     boost::asio::async_read(
-        socket_, response_buffer_, boost::asio::transfer_all(),
+        stream_, boost::asio::dynamic_buffer(body_, kMaxResponseBytes),
+        boost::asio::transfer_all(),
         [self](const boost::system::error_code& read_ec, std::size_t bytes) {
             self->onReadBody(read_ec, bytes);
         });
 }
 
-void AsyncHttpClient::onReadBody(const boost::system::error_code& ec,
-                                 std::size_t /*bytes*/) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::onReadBody(
+    const boost::system::error_code& ec, std::size_t /*bytes*/) {
     const bool ok = !ec || ec == boost::asio::error::eof;
-
-    std::istream stream(&response_buffer_);
-    std::string body{std::istreambuf_iterator<char>(stream),
-                     std::istreambuf_iterator<char>()};
-
-    finish(ok, parseStatusCode(status_line_), std::move(body));
+    finish(ok, parseStatusCode(status_line_), std::move(body_));
 }
 
-void AsyncHttpClient::finish(bool ok, int status, std::string body) {
+template <typename Stream>
+void AsyncHttpClientT<Stream>::finish(bool ok, int status, std::string body) {
     if (!handler_) {
         return;
     }
@@ -127,7 +160,8 @@ void AsyncHttpClient::finish(bool ok, int status, std::string body) {
     handler(Response{ok, status, std::move(body)});
 }
 
-int AsyncHttpClient::parseStatusCode(const std::string& status_line) {
+template <typename Stream>
+int AsyncHttpClientT<Stream>::parseStatusCode(const std::string& status_line) {
     std::size_t space = status_line.find(' ');
     if (space == std::string::npos) {
         return 0;
@@ -141,5 +175,9 @@ int AsyncHttpClient::parseStatusCode(const std::string& status_line) {
     }
     return code;
 }
+
+template class AsyncHttpClientT<boost::asio::ip::tcp::socket>;
+template class AsyncHttpClientT<
+    boost::asio::ssl::stream<boost::asio::ip::tcp::socket>>;
 
 }  // namespace daemon_agent

@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS network_logs (
     id          BIGSERIAL PRIMARY KEY,
     ts          TIMESTAMPTZ NOT NULL DEFAULT now(),
     host        TEXT        NOT NULL,
-    log_time    TEXT,
+    log_time    TIMESTAMPTZ,
     level       TEXT,
     component   TEXT,
     source      TEXT,

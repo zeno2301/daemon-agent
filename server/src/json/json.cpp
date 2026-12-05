@@ -57,6 +57,18 @@ public:
     }
 
 private:
+    // Upper bound on container nesting, to keep hostile input from exhausting
+    // the stack.
+    static constexpr int kMaxDepth = 64;
+
+    // RAII guard that tracks the current recursion depth.
+    struct DepthGuard {
+        int& depth;
+        bool ok;
+        explicit DepthGuard(int& d) : depth(d), ok(++d <= kMaxDepth) {}
+        ~DepthGuard() { --depth; }
+    };
+
     void skipWhitespace() {
         while (pos_ < text_.size()) {
             const char c = text_[pos_];
@@ -233,6 +245,11 @@ private:
     }
 
     bool parseObject(Value& out, std::string& error) {
+        DepthGuard guard(depth_);
+        if (!guard.ok) {
+            error = "maximum nesting depth exceeded";
+            return false;
+        }
         ++pos_;  // skip '{'
         Value::Object object;
         skipWhitespace();
@@ -284,6 +301,11 @@ private:
     }
 
     bool parseArray(Value& out, std::string& error) {
+        DepthGuard guard(depth_);
+        if (!guard.ok) {
+            error = "maximum nesting depth exceeded";
+            return false;
+        }
         ++pos_;  // skip '['
         Value::Array array;
         skipWhitespace();
@@ -321,6 +343,7 @@ private:
 
     std::string_view text_;
     std::size_t pos_ = 0;
+    int depth_ = 0;
 };
 
 }  // namespace

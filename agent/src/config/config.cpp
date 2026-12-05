@@ -54,6 +54,20 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
             out.logs_path = value;
         } else if (key == "log_path") {
             out.log_path = value;
+        } else if (key == "auth_token") {
+            out.auth_token = value;
+        } else if (key == "tls") {
+            if (value == "true" || value == "1" || value == "yes") {
+                out.tls = true;
+            } else if (value == "false" || value == "0" || value == "no") {
+                out.tls = false;
+            } else {
+                error = "line " + std::to_string(line_number) +
+                        ": tls must be true or false";
+                return false;
+            }
+        } else if (key == "tls_ca") {
+            out.tls_ca = value;
         } else if (key == "interval_seconds") {
             try {
                 const int interval = std::stoi(value);

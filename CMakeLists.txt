@@ -22,7 +22,23 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ---- Common warnings ----
 add_compile_options(-Wall -Wextra -Wpedantic)
 
+# ---- Dependencies ----
+find_package(OpenSSL REQUIRED)
+
+# ---- Generated version header ----
+# The project version is the single source of truth; the header is generated
+# into the build tree so it cannot drift.
+configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/common/include/common/version.hpp.in
+    ${CMAKE_CURRENT_BINARY_DIR}/generated/common/version.hpp
+    @ONLY
+)
+
 # ---- Subprojects ----
 add_subdirectory(common)
 add_subdirectory(agent)
 add_subdirectory(server)
+
+# ---- Tests ----
+enable_testing()
+add_subdirectory(tests)
