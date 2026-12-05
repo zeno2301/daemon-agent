@@ -50,6 +50,10 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
             out.server_port = value;
         } else if (key == "metrics_path") {
             out.metrics_path = value;
+        } else if (key == "logs_path") {
+            out.logs_path = value;
+        } else if (key == "log_path") {
+            out.log_path = value;
         } else if (key == "interval_seconds") {
             try {
                 const int interval = std::stoi(value);

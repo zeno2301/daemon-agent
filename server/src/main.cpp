@@ -5,14 +5,17 @@
 #include <vector>
 
 #include "common/version.hpp"
+#include "db/log_store.hpp"
 #include "db/metrics_store.hpp"
 #include "http/http_server.hpp"
+#include "ingest/logs.hpp"
 #include "ingest/snapshot.hpp"
 #include "json/json.hpp"
 
 namespace {
 
 constexpr const char* kMetricsPath = "/api/v1/metrics";
+constexpr const char* kLogsPath = "/api/v1/logs";
 constexpr const char* kDefaultDbConnection =
     "host=127.0.0.1 port=5432 dbname=metrics user=daemon_agent "
     "password=daemon_agent";
@@ -25,17 +28,27 @@ daemon_agent::HttpResponse makeError(int status, const std::string& message) {
     return response;
 }
 
-daemon_agent::HttpResponse handleRequest(
+daemon_agent::HttpResponse makeAccepted(std::size_t count) {
+    daemon_agent::HttpResponse response;
+    response.status = 202;
+    response.content_type = "application/json";
+    response.body = "{\"status\":\"accepted\",\"stored\":" +
+                    std::to_string(count) + "}";
+    return response;
+}
+
+std::string hostOf(const daemon_agent::HttpRequest& request) {
+    return request.remote_address.empty() ? "unknown" : request.remote_address;
+}
+
+daemon_agent::HttpResponse handleMetrics(
     daemon_agent::MetricsStore& store,
     const daemon_agent::HttpRequest& request) {
-    if (request.method != "POST" || request.path != kMetricsPath) {
-        return makeError(404, "not found");
-    }
-
     daemon_agent::json::Value snapshot;
     std::string error;
     if (!daemon_agent::json::parse(request.body, snapshot, error)) {
-        std::cerr << "daemon-agent-server: invalid JSON: " << error << "\n";
+        std::cerr << "daemon-agent-server: invalid metrics JSON: " << error
+                  << "\n";
         return makeError(400, "invalid json");
     }
 
@@ -44,23 +57,60 @@ daemon_agent::HttpResponse handleRequest(
         return makeError(400, "invalid snapshot");
     }
 
-    if (!store.insertSnapshot(request.remote_address, samples, error)) {
-        std::cerr << "daemon-agent-server: storage error: " << error << "\n";
+    if (!store.insertSnapshot(hostOf(request), samples, error)) {
+        std::cerr << "daemon-agent-server: metrics storage error: " << error
+                  << "\n";
         return makeError(500, "storage failure");
     }
 
     std::cout << "metrics stored: " << samples.size() << " samples from "
-              << (request.remote_address.empty() ? "unknown"
-                                                 : request.remote_address)
-              << "\n";
+              << hostOf(request) << "\n";
+    return makeAccepted(samples.size());
+}
 
-    daemon_agent::HttpResponse response;
-    response.status = 202;
-    response.content_type = "application/json";
-    response.body =
-        "{\"status\":\"accepted\",\"samples\":" +
-        std::to_string(samples.size()) + "}";
-    return response;
+daemon_agent::HttpResponse handleLogs(
+    daemon_agent::LogStore& store,
+    const daemon_agent::HttpRequest& request) {
+    daemon_agent::json::Value document;
+    std::string error;
+    if (!daemon_agent::json::parse(request.body, document, error)) {
+        std::cerr << "daemon-agent-server: invalid logs JSON: " << error
+                  << "\n";
+        return makeError(400, "invalid json");
+    }
+
+    std::vector<daemon_agent::LogEntry> entries;
+    if (!daemon_agent::parseLogEntries(document, entries, error)) {
+        std::cerr << "daemon-agent-server: invalid log records: " << error
+                  << "\n";
+        return makeError(400, "invalid logs");
+    }
+
+    if (!store.insertLogs(hostOf(request), entries, error)) {
+        std::cerr << "daemon-agent-server: logs storage error: " << error
+                  << "\n";
+        return makeError(500, "storage failure");
+    }
+
+    std::cout << "logs stored: " << entries.size() << " records from "
+              << hostOf(request) << "\n";
+    return makeAccepted(entries.size());
+}
+
+daemon_agent::HttpResponse handleRequest(
+    daemon_agent::MetricsStore& metrics_store,
+    daemon_agent::LogStore& log_store,
+    const daemon_agent::HttpRequest& request) {
+    if (request.method != "POST") {
+        return makeError(404, "not found");
+    }
+    if (request.path == kMetricsPath) {
+        return handleMetrics(metrics_store, request);
+    }
+    if (request.path == kLogsPath) {
+        return handleLogs(log_store, request);
+    }
+    return makeError(404, "not found");
 }
 
 }  // namespace
@@ -92,24 +142,36 @@ int main(int argc, char** argv) {
     std::cout << "daemon-agent-server v" << daemon_agent::kVersionString
               << "\n";
 
-    daemon_agent::MetricsStore store(db_connection);
     std::string error;
-    if (!store.connect(error)) {
+    daemon_agent::MetricsStore metrics_store(db_connection);
+    if (!metrics_store.connect(error)) {
         std::cerr << "daemon-agent-server: cannot connect to PostgreSQL: "
                   << error << "\n";
         return 1;
     }
-    if (!store.ensureSchema(error)) {
-        std::cerr << "daemon-agent-server: cannot prepare schema: " << error
-                  << "\n";
+    if (!metrics_store.ensureSchema(error)) {
+        std::cerr << "daemon-agent-server: cannot prepare metrics schema: "
+                  << error << "\n";
+        return 1;
+    }
+
+    daemon_agent::LogStore log_store(db_connection);
+    if (!log_store.connect(error)) {
+        std::cerr << "daemon-agent-server: cannot connect to PostgreSQL: "
+                  << error << "\n";
+        return 1;
+    }
+    if (!log_store.ensureSchema(error)) {
+        std::cerr << "daemon-agent-server: cannot prepare logs schema: "
+                  << error << "\n";
         return 1;
     }
 
     boost::asio::io_context io;
     daemon_agent::HttpServer server(
         io, address, port,
-        [&store](const daemon_agent::HttpRequest& request) {
-            return handleRequest(store, request);
+        [&metrics_store, &log_store](const daemon_agent::HttpRequest& request) {
+            return handleRequest(metrics_store, log_store, request);
         });
     server.start();
 

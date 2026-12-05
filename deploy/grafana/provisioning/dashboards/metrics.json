@@ -2,7 +2,7 @@
   "title": "daemon-agent metrics",
   "uid": "daemon-agent-metrics",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "10s",
   "editable": true,
   "time": {
@@ -89,6 +89,44 @@
           "format": "time_series",
           "rawQuery": true,
           "rawSql": "SELECT ts AS \"time\", value FROM metrics_samples WHERE metric = 'load1' AND $__timeFilter(ts) ORDER BY ts"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "CPU user average (1m rollup)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "daemon-agent-postgres"
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT bucket AS \"time\", value_sum / NULLIF(sample_count, 0) AS \"value\" FROM metrics_rollup_1m WHERE metric = 'cpu_user' AND $__timeFilter(bucket) ORDER BY bucket"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Network log volume by level (1m)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "daemon-agent-postgres"
+      },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        {
+          "refId": "A",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "SELECT bucket AS \"time\", level AS \"metric\", log_count FROM network_logs_rollup_1m WHERE $__timeFilter(bucket) ORDER BY bucket"
         }
       ]
     }

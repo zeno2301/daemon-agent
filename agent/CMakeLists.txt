@@ -7,6 +7,7 @@ add_executable(daemon-agent
     src/app/daemon.cpp
     src/collector/metric_collector.cpp
     src/collector/proc_reader.cpp
+    src/collector/log_tailer.cpp
     src/config/config.cpp
     src/transport/async_http_client.cpp
 )

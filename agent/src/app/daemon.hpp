@@ -2,15 +2,18 @@
 
 #include <boost/asio.hpp>
 
+#include <string>
+
+#include "collector/log_tailer.hpp"
 #include "collector/metric_collector.hpp"
 #include "common/metrics.hpp"
 #include "config/config.hpp"
 
 namespace daemon_agent {
 
-// The agent's main loop: periodically collects metrics, serialises them and
-// sends them to the central server over HTTP. Runs on a single io_context
-// thread until a termination signal arrives.
+// The agent's main loop: periodically collects system metrics and network log
+// records, serialises them and sends them to the central server over HTTP.
+// Runs on a single io_context thread until a termination signal arrives.
 class Daemon {
 public:
     explicit Daemon(AgentConfig config);
@@ -22,12 +25,15 @@ private:
     void scheduleTick();
     void onTick();
     void sendSnapshot(const MetricsSnapshot& snapshot);
+    void collectAndSendLogs();
+    void sendLogs(const std::string& body);
 
     AgentConfig config_;
     boost::asio::io_context io_;
     boost::asio::signal_set signals_;
     boost::asio::steady_timer timer_;
     MetricCollector collector_;
+    LogTailer log_tailer_;
 };
 
 }  // namespace daemon_agent

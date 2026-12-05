@@ -8,7 +8,9 @@ add_executable(daemon-agent-server
     src/main.cpp
     src/http/http_server.cpp
     src/db/metrics_store.cpp
+    src/db/log_store.cpp
     src/ingest/snapshot.cpp
+    src/ingest/logs.cpp
     src/json/json.cpp
 )
 

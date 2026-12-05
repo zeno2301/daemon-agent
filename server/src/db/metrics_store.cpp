@@ -48,6 +48,18 @@ bool MetricsStore::ensureSchema(std::string& error) {
         txn.exec(
             "CREATE INDEX IF NOT EXISTS metrics_samples_metric_ts_idx "
             "ON metrics_samples (metric, ts DESC)");
+        txn.exec(
+            "CREATE TABLE IF NOT EXISTS metrics_rollup_1m ("
+            "  bucket       TIMESTAMPTZ      NOT NULL,"
+            "  host         TEXT             NOT NULL,"
+            "  metric       TEXT             NOT NULL,"
+            "  labels       JSONB            NOT NULL DEFAULT '{}'::jsonb,"
+            "  sample_count BIGINT           NOT NULL DEFAULT 0,"
+            "  value_sum    DOUBLE PRECISION NOT NULL DEFAULT 0,"
+            "  value_min    DOUBLE PRECISION NOT NULL,"
+            "  value_max    DOUBLE PRECISION NOT NULL,"
+            "  PRIMARY KEY (bucket, host, metric, labels)"
+            ")");
         txn.commit();
     } catch (const std::exception& e) {
         error = e.what();
@@ -73,6 +85,24 @@ bool MetricsStore::insertSnapshot(const std::string& host,
                 "INSERT INTO metrics_samples (host, metric, value, labels) "
                 "VALUES ($1, $2, $3, $4::jsonb)",
                 host, sample.metric, sample.value, sample.labels);
+
+            // Maintain the one-minute rollup in the same transaction so the
+            // aggregate never diverges from the raw samples.
+            txn.exec_params(
+                "INSERT INTO metrics_rollup_1m "
+                "  (bucket, host, metric, labels, sample_count, value_sum, "
+                "   value_min, value_max) "
+                "VALUES (date_trunc('minute', now()), $1, $2, $3::jsonb, "
+                "        1, $4, $4, $4) "
+                "ON CONFLICT (bucket, host, metric, labels) DO UPDATE SET "
+                "  sample_count = metrics_rollup_1m.sample_count + 1, "
+                "  value_sum    = metrics_rollup_1m.value_sum + "
+                "                 EXCLUDED.value_sum, "
+                "  value_min    = LEAST(metrics_rollup_1m.value_min, "
+                "                       EXCLUDED.value_min), "
+                "  value_max    = GREATEST(metrics_rollup_1m.value_max, "
+                "                          EXCLUDED.value_max)",
+                host, sample.metric, sample.labels, sample.value);
         }
         txn.commit();
     } catch (const std::exception& e) {
