@@ -1,0 +1,33 @@
+#pragma once
+
+#include <boost/asio.hpp>
+
+#include "collector/metric_collector.hpp"
+#include "common/metrics.hpp"
+#include "config/config.hpp"
+
+namespace daemon_agent {
+
+// The agent's main loop: periodically collects metrics, serialises them and
+// sends them to the central server over HTTP. Runs on a single io_context
+// thread until a termination signal arrives.
+class Daemon {
+public:
+    explicit Daemon(AgentConfig config);
+
+    // Blocks until SIGINT/SIGTERM. Returns the process exit code.
+    int run();
+
+private:
+    void scheduleTick();
+    void onTick();
+    void sendSnapshot(const MetricsSnapshot& snapshot);
+
+    AgentConfig config_;
+    boost::asio::io_context io_;
+    boost::asio::signal_set signals_;
+    boost::asio::steady_timer timer_;
+    MetricCollector collector_;
+};
+
+}  // namespace daemon_agent

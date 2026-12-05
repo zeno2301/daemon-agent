@@ -1,0 +1,75 @@
+#include "config/config.hpp"
+
+#include <fstream>
+#include <stdexcept>
+#include <string>
+
+namespace daemon_agent {
+namespace {
+
+std::string trim(const std::string& s) {
+    const std::size_t begin = s.find_first_not_of(" 	\r\n");
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = s.find_last_not_of(" 	\r\n");
+    return s.substr(begin, end - begin + 1);
+}
+
+}  // namespace
+
+bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        error = "cannot open config file: " + path;
+        return false;
+    }
+
+    std::string line;
+    int line_number = 0;
+    while (std::getline(file, line)) {
+        ++line_number;
+        const std::string trimmed = trim(line);
+        if (trimmed.empty() || trimmed[0] == '#') {
+            continue;
+        }
+
+        const std::size_t sep = trimmed.find('=');
+        if (sep == std::string::npos) {
+            error = "line " + std::to_string(line_number) +
+                    ": expected 'key = value'";
+            return false;
+        }
+
+        const std::string key = trim(trimmed.substr(0, sep));
+        const std::string value = trim(trimmed.substr(sep + 1));
+
+        if (key == "server_host") {
+            out.server_host = value;
+        } else if (key == "server_port") {
+            out.server_port = value;
+        } else if (key == "metrics_path") {
+            out.metrics_path = value;
+        } else if (key == "interval_seconds") {
+            try {
+                const int interval = std::stoi(value);
+                if (interval <= 0) {
+                    throw std::out_of_range("non-positive");
+                }
+                out.interval_seconds = interval;
+            } catch (const std::exception&) {
+                error = "line " + std::to_string(line_number) +
+                        ": interval_seconds must be a positive integer";
+                return false;
+            }
+        } else {
+            error = "line " + std::to_string(line_number) + ": unknown key '" +
+                    key + "'";
+            return false;
+        }
+    }
+
+    return true;
+}
+
+}  // namespace daemon_agent

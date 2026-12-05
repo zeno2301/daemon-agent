@@ -4,8 +4,10 @@ find_package(Threads REQUIRED)
 
 add_executable(daemon-agent
     src/main.cpp
+    src/app/daemon.cpp
     src/collector/metric_collector.cpp
     src/collector/proc_reader.cpp
+    src/config/config.cpp
     src/transport/async_http_client.cpp
 )
 

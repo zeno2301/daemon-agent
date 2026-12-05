@@ -1,0 +1,19 @@
+[Unit]
+Description=daemon-agent metrics collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/daemon-agent --config /etc/daemon-agent/agent.conf
+Restart=on-failure
+RestartSec=5
+
+# Run with minimal privileges.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
