@@ -3,6 +3,7 @@
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -34,6 +35,11 @@ public:
     // Largest response body the client will buffer.
     static constexpr std::size_t kMaxResponseBytes = 1024 * 1024;
 
+    // Upper bound on the whole request (resolve, connect, handshake, write,
+    // read). Prevents a hung or unresponsive server from leaving the request
+    // pending forever and accumulating clients.
+    static constexpr std::chrono::seconds kRequestTimeout{30};
+
     AsyncHttpClientT(boost::asio::io_context& io, Stream stream,
                      std::string host, std::string port);
 
@@ -58,6 +64,7 @@ private:
     void onWrite(const boost::system::error_code& ec, std::size_t bytes);
     void onReadStatus(const boost::system::error_code& ec, std::size_t bytes);
     void onReadBody(const boost::system::error_code& ec, std::size_t bytes);
+    void onTimeout(const boost::system::error_code& ec);
 
     void finish(bool ok, int status, std::string body);
     static int parseStatusCode(const std::string& status_line);
@@ -65,6 +72,7 @@ private:
     boost::asio::io_context& io_;
     boost::asio::ip::tcp::resolver resolver_;
     Stream stream_;
+    boost::asio::steady_timer deadline_;
     boost::asio::streambuf response_buffer_;
 
     std::string host_;

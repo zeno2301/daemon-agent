@@ -49,6 +49,9 @@ void testJson() {
     control += "\"}";
     check(!daemon_agent::json::parse(control, value, error),
           "json: rejects unescaped control characters in strings");
+
+    check(!daemon_agent::json::parse("1e999", value, error),
+          "json: rejects numbers that overflow to infinity");
 }
 
 void testLogParser() {

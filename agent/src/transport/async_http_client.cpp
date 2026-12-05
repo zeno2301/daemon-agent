@@ -18,6 +18,7 @@ AsyncHttpClientT<Stream>::AsyncHttpClientT(boost::asio::io_context& io,
     : io_(io),
       resolver_(io),
       stream_(std::move(stream)),
+      deadline_(io),
       host_(std::move(host)),
       port_(std::move(port)) {}
 
@@ -46,7 +47,14 @@ void AsyncHttpClientT<Stream>::post(std::string path,
     request_ += "Connection: close\r\n\r\n";
     request_ += body;
 
+    // Bound the whole request. On expiry the socket is closed, which aborts the
+    // pending async operation and reports a transport failure to the handler.
     auto self = this->shared_from_this();
+    deadline_.expires_after(kRequestTimeout);
+    deadline_.async_wait([self](const boost::system::error_code& ec) {
+        self->onTimeout(ec);
+    });
+
     resolver_.async_resolve(
         host_, port_,
         [self](const boost::system::error_code& ec,
@@ -155,10 +163,26 @@ void AsyncHttpClientT<Stream>::onReadBody(
 }
 
 template <typename Stream>
+void AsyncHttpClientT<Stream>::onTimeout(const boost::system::error_code& ec) {
+    if (ec == boost::asio::error::operation_aborted) {
+        return;  // completed in time; the timer was cancelled
+    }
+    // Abort the in-flight operations and report a transport failure. finish()
+    // ensures the handler is invoked only once even if an operation completes
+    // afterwards.
+    boost::system::error_code ignored;
+    resolver_.cancel();
+    stream_.lowest_layer().close(ignored);
+    finish(false, 0, {});
+}
+
+template <typename Stream>
 void AsyncHttpClientT<Stream>::finish(bool ok, int status, std::string body) {
     if (!handler_) {
         return;
     }
+    boost::system::error_code cancel_ec;
+    deadline_.cancel(cancel_ec);
     Handler handler = std::move(handler_);
     handler_ = nullptr;
     handler(Response{ok, status, std::move(body)});

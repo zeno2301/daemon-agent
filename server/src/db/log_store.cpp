@@ -17,20 +17,113 @@ std::string limitLength(std::string_view value) {
     return std::string(value.substr(0, kMaxFieldLength));
 }
 
-// Accepts only strings shaped like an ISO-8601 date/time (YYYY-MM-DD...). Any
-// other value is stored as NULL instead of failing the whole batch when
-// PostgreSQL rejects the cast.
+// Validates an ISO-8601 date/time string (optionally with a time, fractional
+// seconds and a timezone). Only fully valid values are passed to PostgreSQL;
+// anything else is stored as NULL. This prevents a single malformed timestamp
+// from failing the ::timestamptz cast and aborting the whole batch.
 bool looksLikeTimestamp(std::string_view value) {
-    if (value.size() < 10) {
+    auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+    // Reads exactly `count` decimal digits at `pos` into `out`.
+    auto readDigits = [&value, &isDigit](std::size_t pos, std::size_t count,
+                                         int& out) {
+        int n = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (pos + i >= value.size() || !isDigit(value[pos + i])) {
+                return false;
+            }
+            n = n * 10 + (value[pos + i] - '0');
+        }
+        out = n;
+        return true;
+    };
+
+    // Date: YYYY-MM-DD.
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    if (!readDigits(0, 4, year) || value.size() < 10) {
         return false;
     }
-    const std::size_t digit_positions[] = {0, 1, 2, 3, 5, 6, 8, 9};
-    for (std::size_t i : digit_positions) {
-        if (value[i] < '0' || value[i] > '9') {
-            return false;
+    if (value[4] != '-' || value[7] != '-') {
+        return false;
+    }
+    if (!readDigits(5, 2, month) || !readDigits(8, 2, day)) {
+        return false;
+    }
+    if (month < 1 || month > 12 || day < 1) {
+        return false;
+    }
+    static const int kDaysInMonth[] = {31, 28, 31, 30, 31, 30,
+                                       31, 31, 30, 31, 30, 31};
+    int max_day = kDaysInMonth[month - 1];
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    if (month == 2 && leap) {
+        max_day = 29;
+    }
+    if (day > max_day) {
+        return false;
+    }
+
+    std::size_t pos = 10;
+    if (pos == value.size()) {
+        return true;  // date only
+    }
+
+    // Time separator: 'T' (ISO-8601) or ' ' (PostgreSQL leniency).
+    if (value[pos] != 'T' && value[pos] != ' ') {
+        return false;
+    }
+    ++pos;
+
+    // HH:MM:SS.
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+    if (!readDigits(pos, 2, hour) || pos + 2 >= value.size() ||
+        value[pos + 2] != ':' || !readDigits(pos + 3, 2, minute) ||
+        pos + 5 >= value.size() || value[pos + 5] != ':' ||
+        !readDigits(pos + 6, 2, second)) {
+        return false;
+    }
+    if (hour > 23 || minute > 59 || second > 59) {
+        return false;
+    }
+    pos += 8;
+
+    // Optional fractional seconds.
+    if (pos < value.size() && value[pos] == '.') {
+        ++pos;
+        const std::size_t frac_start = pos;
+        while (pos < value.size() && isDigit(value[pos])) {
+            ++pos;
+        }
+        if (pos == frac_start) {
+            return false;  // '.' without digits
         }
     }
-    return value[4] == '-' && value[7] == '-';
+
+    if (pos == value.size()) {
+        return true;  // no timezone
+    }
+
+    // Timezone: 'Z' or +/-HH:MM.
+    if (value[pos] == 'Z') {
+        return pos + 1 == value.size();
+    }
+    if (value[pos] != '+' && value[pos] != '-') {
+        return false;
+    }
+    ++pos;
+    int tz_hour = 0;
+    int tz_minute = 0;
+    if (!readDigits(pos, 2, tz_hour) || pos + 2 >= value.size() ||
+        value[pos + 2] != ':' || !readDigits(pos + 3, 2, tz_minute)) {
+        return false;
+    }
+    if (tz_hour > 15 || tz_minute > 59) {
+        return false;
+    }
+    return pos + 5 == value.size();
 }
 
 }  // namespace

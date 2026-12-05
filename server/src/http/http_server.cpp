@@ -278,7 +278,7 @@ void HttpConnectionT<Stream>::sendErrorAndClose(int status,
                                                 const std::string& message) {
     response_.status = status;
     response_.content_type = "application/json";
-    response_.body = "{\"error\":\"" + message + "\"}";
+    response_.body = makeJsonErrorBody(message);
     buildResponse();
     writeAndClose();
 }

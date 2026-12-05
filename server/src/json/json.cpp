@@ -1,6 +1,7 @@
 #include "json/json.hpp"
 
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 
@@ -176,7 +177,14 @@ private:
         }
 
         const std::string token(text_.substr(start, pos_ - start));
-        out = Value(std::strtod(token.c_str(), nullptr));
+        const double number = std::strtod(token.c_str(), nullptr);
+        // Reject values that overflow to +/-infinity: they are not valid JSON
+        // numbers and would be stored as non-finite doubles.
+        if (!std::isfinite(number)) {
+            error = "number out of range";
+            return false;
+        }
+        out = Value(number);
         return true;
     }
 

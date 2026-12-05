@@ -93,9 +93,10 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
             out.tls_ca = value;
         } else if (key == "interval_seconds") {
             try {
-                const int interval = std::stoi(value);
-                if (interval <= 0) {
-                    throw std::out_of_range("non-positive");
+                std::size_t pos = 0;
+                const int interval = std::stoi(value, &pos);
+                if (pos != value.size() || interval <= 0) {
+                    throw std::out_of_range("invalid interval");
                 }
                 out.interval_seconds = interval;
             } catch (const std::exception&) {

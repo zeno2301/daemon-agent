@@ -44,7 +44,14 @@ int envIntOrDefault(const char* name, int fallback) {
         return fallback;
     }
     try {
-        return std::stoi(value);
+        std::size_t pos = 0;
+        const int parsed = std::stoi(value, &pos);
+        // Reject trailing garbage (e.g. "30x") rather than silently accepting
+        // the numeric prefix.
+        if (pos != std::string(value).size()) {
+            return fallback;
+        }
+        return parsed;
     } catch (const std::exception&) {
         return fallback;
     }
@@ -77,17 +84,18 @@ bool parseUnsigned(const std::string& text, unsigned long& out) {
     }
 }
 
-bool constantTimeEquals(const std::string& a, const std::string& b) {
-    // Fold the length difference into the result instead of returning early, so
-    // the comparison time does not reveal the length of the secret.
-    const std::size_t max_size = a.size() > b.size() ? a.size() : b.size();
+bool constantTimeEquals(const std::string& provided,
+                        const std::string& expected) {
+    // Iterate a fixed number of times, equal to the length of the expected
+    // secret, so the running time does not depend on the length of the
+    // attacker-controlled input. A length mismatch is folded into the result
+    // instead of returning early, so it does not reveal the secret's length.
     unsigned char diff =
-        static_cast<unsigned char>(a.size() == b.size() ? 0 : 1);
-    for (std::size_t i = 0; i < max_size; ++i) {
+        static_cast<unsigned char>(provided.size() == expected.size() ? 0 : 1);
+    for (std::size_t i = 0; i < expected.size(); ++i) {
         const unsigned char ca =
-            i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
-        const unsigned char cb =
-            i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+            i < provided.size() ? static_cast<unsigned char>(provided[i]) : 0;
+        const unsigned char cb = static_cast<unsigned char>(expected[i]);
         diff |= ca ^ cb;
     }
     return diff == 0;
@@ -105,7 +113,7 @@ daemon_agent::HttpResponse makeError(int status, const std::string& message) {
     daemon_agent::HttpResponse response;
     response.status = status;
     response.content_type = "application/json";
-    response.body = "{\"error\":\"" + message + "\"}";
+    response.body = daemon_agent::makeJsonErrorBody(message);
     return response;
 }
 
@@ -118,13 +126,14 @@ daemon_agent::HttpResponse makeAccepted(std::size_t count) {
     return response;
 }
 
-// Keeps only printable characters and caps the length, so a host identifier
-// from an authenticated agent cannot corrupt logs or the database.
+// Keeps only printable ASCII characters (0x20..0x7E) and caps the length, so a
+// host identifier from an authenticated agent cannot inject control sequences,
+// non-ASCII bytes (which would break TEXT/UTF-8 storage) or extra header lines.
 std::string sanitizeHost(const std::string& value) {
     std::string out;
     out.reserve(value.size());
     for (unsigned char c : value) {
-        if (c >= 0x20 && c != 0x7F) {
+        if (c >= 0x20 && c <= 0x7E) {
             out += static_cast<char>(c);
         }
         if (out.size() >= 255) {

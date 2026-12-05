@@ -1,6 +1,9 @@
 #pragma once
 
 #include <string>
+#include <string_view>
+
+#include "common/json_escape.hpp"
 
 namespace daemon_agent {
 
@@ -20,5 +23,17 @@ struct HttpResponse {
     std::string content_type = "text/plain";
     std::string body;
 };
+
+// Builds a JSON error body of the form {"error":"<message>"}, escaping the
+// message so arbitrary text cannot break the JSON document. Shared by the
+// request handler and the connection layer to keep the format in one place.
+inline std::string makeJsonErrorBody(std::string_view message) {
+    std::string body;
+    body.reserve(message.size() + 16);
+    body += "{\"error\":";
+    detail::appendJsonString(body, message);
+    body += '}';
+    return body;
+}
 
 }  // namespace daemon_agent
