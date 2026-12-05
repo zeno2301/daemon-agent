@@ -68,11 +68,13 @@ template <typename Stream>
 HttpConnectionT<Stream>::HttpConnectionT(Stream stream,
                                          std::string remote_address,
                                          HttpLimits limits,
-                                         RequestHandler handler)
+                                         RequestHandler handler,
+                                         std::function<void()> on_close)
     : stream_(std::move(stream)),
       timer_(stream_.get_executor()),
       limits_(limits),
-      handler_(std::move(handler)) {
+      handler_(std::move(handler)),
+      on_close_(std::move(on_close)) {
     request_.remote_address = std::move(remote_address);
 }
 
@@ -124,6 +126,10 @@ void HttpConnectionT<Stream>::readHeaderChunk() {
             self->body_buffer_ = self->header_buffer_.substr(end + 4);
             self->header_buffer_.clear();
             self->parseHeaders(headers);
+            if (self->reject_request_) {
+                self->sendErrorAndClose(400, "bad request");
+                return;
+            }
             self->readBody(self->content_length_);
         });
 }
@@ -139,8 +145,15 @@ void HttpConnectionT<Stream>::parseHeaders(const std::string& headers) {
     std::string version;
     line_stream >> request_.method >> request_.path >> version;
 
+    // Drop any query string so routing only compares the path component.
+    const std::size_t query = request_.path.find('?');
+    if (query != std::string::npos) {
+        request_.path.resize(query);
+    }
+
     content_length_ = 0;
     bool length_overflow = false;
+    bool seen_content_length = false;
 
     std::size_t pos =
         (line_end == std::string::npos) ? headers.size() : line_end + 2;
@@ -160,6 +173,11 @@ void HttpConnectionT<Stream>::parseHeaders(const std::string& headers) {
         const std::string value = trim(line.substr(colon + 1));
 
         if (name == "content-length") {
+            if (seen_content_length) {
+                reject_request_ = true;  // conflicting duplicate header
+                continue;
+            }
+            seen_content_length = true;
             std::size_t length = 0;
             for (char c : value) {
                 if (c < '0' || c > '9') {
@@ -175,6 +193,9 @@ void HttpConnectionT<Stream>::parseHeaders(const std::string& headers) {
                 length = next;
             }
             content_length_ = length;
+        } else if (name == "transfer-encoding") {
+            // Chunked bodies are not supported: refuse rather than mis-parse.
+            reject_request_ = true;
         } else if (name == "authorization") {
             request_.authorization = value;
         }
@@ -262,11 +283,18 @@ void HttpConnectionT<Stream>::sendErrorAndClose(int status,
 
 template <typename Stream>
 void HttpConnectionT<Stream>::close() {
+    if (closed_) {
+        return;
+    }
+    closed_ = true;
     boost::system::error_code ec;
     timer_.cancel(ec);
     stream_.lowest_layer().shutdown(
         boost::asio::ip::tcp::socket::shutdown_both, ec);
     stream_.lowest_layer().close(ec);
+    if (on_close_) {
+        on_close_();
+    }
 }
 
 template class HttpConnectionT<TcpStream>;
@@ -277,7 +305,11 @@ template class HttpConnectionT<TlsStream>;
 HttpServer::HttpServer(boost::asio::io_context& io, const std::string& address,
                        unsigned short port, HttpLimits limits,
                        RequestHandler handler)
-    : acceptor_(io), limits_(limits), handler_(std::move(handler)) {
+    : acceptor_(io),
+      limits_(limits),
+      handler_(std::move(handler)),
+      connection_count_(std::make_shared<std::atomic<std::size_t>>(0)),
+      max_connections_(limits.max_connections) {
     const boost::asio::ip::tcp::endpoint endpoint(
         boost::asio::ip::make_address(address), port);
     acceptor_.open(endpoint.protocol());
@@ -296,16 +328,26 @@ void HttpServer::doAccept() {
     acceptor_.async_accept(
         [this](const boost::system::error_code& ec, TcpStream socket) {
             if (!ec) {
-                std::string remote;
-                boost::system::error_code ep_ec;
-                const boost::asio::ip::tcp::endpoint endpoint =
-                    socket.remote_endpoint(ep_ec);
-                if (!ep_ec) {
-                    remote = endpoint.address().to_string();
+                if (connection_count_->load() >= max_connections_) {
+                    // At capacity: drop the connection without serving it.
+                    boost::system::error_code close_ec;
+                    socket.close(close_ec);
+                } else {
+                    std::string remote;
+                    boost::system::error_code ep_ec;
+                    const boost::asio::ip::tcp::endpoint endpoint =
+                        socket.remote_endpoint(ep_ec);
+                    if (!ep_ec) {
+                        remote = endpoint.address().to_string();
+                    }
+                    connection_count_->fetch_add(1);
+                    std::shared_ptr<std::atomic<std::size_t>> counter =
+                        connection_count_;
+                    std::make_shared<HttpConnectionT<TcpStream>>(
+                        std::move(socket), std::move(remote), limits_, handler_,
+                        [counter]() { counter->fetch_sub(1); })
+                        ->start();
                 }
-                std::make_shared<HttpConnectionT<TcpStream>>(
-                    std::move(socket), std::move(remote), limits_, handler_)
-                    ->start();
             }
             if (acceptor_.is_open()) {
                 doAccept();
@@ -322,7 +364,9 @@ HttpsServer::HttpsServer(boost::asio::io_context& io,
     : acceptor_(io),
       ssl_(ssl),
       limits_(limits),
-      handler_(std::move(handler)) {
+      handler_(std::move(handler)),
+      connection_count_(std::make_shared<std::atomic<std::size_t>>(0)),
+      max_connections_(limits.max_connections) {
     const boost::asio::ip::tcp::endpoint endpoint(
         boost::asio::ip::make_address(address), port);
     acceptor_.open(endpoint.protocol());
@@ -341,26 +385,39 @@ void HttpsServer::doAccept() {
     acceptor_.async_accept(
         [this](const boost::system::error_code& ec, TcpStream socket) {
             if (!ec) {
-                std::string remote;
-                boost::system::error_code ep_ec;
-                const boost::asio::ip::tcp::endpoint endpoint =
-                    socket.remote_endpoint(ep_ec);
-                if (!ep_ec) {
-                    remote = endpoint.address().to_string();
-                }
+                if (connection_count_->load() >= max_connections_) {
+                    // At capacity: drop the connection without a handshake.
+                    boost::system::error_code close_ec;
+                    socket.close(close_ec);
+                } else {
+                    std::string remote;
+                    boost::system::error_code ep_ec;
+                    const boost::asio::ip::tcp::endpoint endpoint =
+                        socket.remote_endpoint(ep_ec);
+                    if (!ep_ec) {
+                        remote = endpoint.address().to_string();
+                    }
 
-                auto tls = std::make_shared<TlsStream>(std::move(socket), ssl_);
-                tls->async_handshake(
-                    boost::asio::ssl::stream_base::server,
-                    [this, tls, remote = std::move(remote)](
-                        const boost::system::error_code& hs_ec) mutable {
-                        if (!hs_ec) {
-                            std::make_shared<HttpConnectionT<TlsStream>>(
-                                std::move(*tls), std::move(remote), limits_,
-                                handler_)
-                                ->start();
-                        }
-                    });
+                    auto tls =
+                        std::make_shared<TlsStream>(std::move(socket), ssl_);
+                    connection_count_->fetch_add(1);
+                    std::shared_ptr<std::atomic<std::size_t>> counter =
+                        connection_count_;
+                    tls->async_handshake(
+                        boost::asio::ssl::stream_base::server,
+                        [this, tls, remote = std::move(remote), counter](
+                            const boost::system::error_code& hs_ec) mutable {
+                            if (!hs_ec) {
+                                std::make_shared<HttpConnectionT<TlsStream>>(
+                                    std::move(*tls), std::move(remote), limits_,
+                                    handler_,
+                                    [counter]() { counter->fetch_sub(1); })
+                                    ->start();
+                            } else {
+                                counter->fetch_sub(1);
+                            }
+                        });
+                }
             }
             if (acceptor_.is_open()) {
                 doAccept();

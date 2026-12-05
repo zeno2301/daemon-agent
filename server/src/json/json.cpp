@@ -9,15 +9,20 @@ namespace {
 
 bool isDigit(char c) { return c >= '0' && c <= '9'; }
 
-// Encodes a Unicode code point (BMP) as UTF-8.
+// Encodes a Unicode code point as UTF-8 (up to U+10FFFF).
 void appendUtf8(std::string& out, std::uint32_t cp) {
     if (cp <= 0x7F) {
         out += static_cast<char>(cp);
     } else if (cp <= 0x7FF) {
         out += static_cast<char>(0xC0 | (cp >> 6));
         out += static_cast<char>(0x80 | (cp & 0x3F));
-    } else {
+    } else if (cp <= 0xFFFF) {
         out += static_cast<char>(0xE0 | (cp >> 12));
+        out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+        out += static_cast<char>(0x80 | (cp & 0x3F));
+    } else {
+        out += static_cast<char>(0xF0 | (cp >> 18));
+        out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
         out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
         out += static_cast<char>(0x80 | (cp & 0x3F));
     }
@@ -175,6 +180,23 @@ private:
         return true;
     }
 
+    // Reads exactly four hex digits at the current position into `out`.
+    bool parseHex4(std::uint32_t& out) {
+        out = 0;
+        for (int i = 0; i < 4; ++i) {
+            if (pos_ >= text_.size()) {
+                return false;
+            }
+            std::uint32_t digit = 0;
+            if (!hexValue(text_[pos_], digit)) {
+                return false;
+            }
+            out = (out << 4) | digit;
+            ++pos_;
+        }
+        return true;
+    }
+
     bool parseString(std::string& out, std::string& error) {
         ++pos_;  // skip the opening quote
         out.clear();
@@ -219,18 +241,27 @@ private:
                     break;
                 case 'u': {
                     std::uint32_t cp = 0;
-                    for (int i = 0; i < 4; ++i) {
-                        if (pos_ >= text_.size()) {
+                    if (!parseHex4(cp)) {
+                        error = "invalid \\u escape";
+                        return false;
+                    }
+                    // Combine a surrogate pair into a single code point.
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        if (pos_ + 1 >= text_.size() ||
+                            text_[pos_] != '\\' || text_[pos_ + 1] != 'u') {
+                            error = "unpaired surrogate in \\u escape";
+                            return false;
+                        }
+                        pos_ += 2;
+                        std::uint32_t low = 0;
+                        if (!parseHex4(low) || low < 0xDC00 || low > 0xDFFF) {
                             error = "invalid \\u escape";
                             return false;
                         }
-                        std::uint32_t digit = 0;
-                        if (!hexValue(text_[pos_], digit)) {
-                            error = "invalid \\u escape";
-                            return false;
-                        }
-                        cp = (cp << 4) | digit;
-                        ++pos_;
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        error = "unpaired surrogate in \\u escape";
+                        return false;
                     }
                     appendUtf8(out, cp);
                     break;

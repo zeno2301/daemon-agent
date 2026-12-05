@@ -1,11 +1,16 @@
 #pragma once
 
+#include <cstddef>
 #include <vector>
 
 #include "db/metrics_store.hpp"
 #include "json/json.hpp"
 
 namespace daemon_agent {
+
+// Upper bound on the number of samples produced from a single snapshot, so a
+// hostile or misconfigured agent cannot exhaust the database with one request.
+inline constexpr std::size_t kMaxSamplesPerSnapshot = 10000;
 
 // Flattens a metrics snapshot JSON document (as produced by the agent's
 // `common/metrics_json.hpp`) into a flat list of time-series samples.

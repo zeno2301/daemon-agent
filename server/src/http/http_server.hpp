@@ -4,6 +4,7 @@
 #include <boost/asio/ssl.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <functional>
@@ -19,6 +20,7 @@ namespace daemon_agent {
 struct HttpLimits {
     std::size_t max_header_bytes = 16 * 1024;
     std::size_t max_body_bytes = 1024 * 1024;
+    std::size_t max_connections = 1024;
     std::chrono::seconds timeout{30};
 };
 
@@ -31,7 +33,8 @@ class HttpConnectionT
     : public std::enable_shared_from_this<HttpConnectionT<Stream>> {
 public:
     HttpConnectionT(Stream stream, std::string remote_address,
-                    HttpLimits limits, RequestHandler handler);
+                    HttpLimits limits, RequestHandler handler,
+                    std::function<void()> on_close = {});
 
     void start();
 
@@ -58,6 +61,9 @@ private:
     std::size_t content_length_ = 0;
     HttpLimits limits_;
     RequestHandler handler_;
+    std::function<void()> on_close_;
+    bool closed_ = false;
+    bool reject_request_ = false;
 };
 
 using TcpStream = boost::asio::ip::tcp::socket;
@@ -80,6 +86,8 @@ private:
     boost::asio::ip::tcp::acceptor acceptor_;
     HttpLimits limits_;
     RequestHandler handler_;
+    std::shared_ptr<std::atomic<std::size_t>> connection_count_;
+    std::size_t max_connections_ = 0;
 };
 
 // HTTPS/1.1 server. Uses the supplied SSL context (certificate and key).
@@ -100,6 +108,8 @@ private:
     boost::asio::ssl::context& ssl_;
     HttpLimits limits_;
     RequestHandler handler_;
+    std::shared_ptr<std::atomic<std::size_t>> connection_count_;
+    std::size_t max_connections_ = 0;
 };
 
 }  // namespace daemon_agent

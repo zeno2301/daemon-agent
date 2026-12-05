@@ -15,13 +15,14 @@ struct AgentConfig {
     // Path to the network log file to tail. Empty disables log collection.
     std::string log_path;
 
-    // Optional shared token sent as the Authorization header.
+    // Optional shared token sent as an Authorization: Bearer header.
     std::string auth_token;
 
     // Use TLS for the connection to the server.
     bool tls = false;
     // PEM file with the CA certificate used to verify the server. When empty,
-    // server certificate verification is disabled.
+    // the system trust store is used; the server certificate chain and its host
+    // name are always verified.
     std::string tls_ca;
 };
 

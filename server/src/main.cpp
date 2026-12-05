@@ -49,14 +49,45 @@ int envIntOrDefault(const char* name, int fallback) {
     }
 }
 
-bool constantTimeEquals(const std::string& a, const std::string& b) {
-    if (a.size() != b.size()) {
+// True when `address` parses to a loopback address (127.0.0.0/8 or ::1).
+bool isLoopbackAddress(const std::string& address) {
+    boost::system::error_code ec;
+    const boost::asio::ip::address addr =
+        boost::asio::ip::make_address(address, ec);
+    return !ec && addr.is_loopback();
+}
+
+// Parses a non-negative decimal integer, rejecting signs, empty input and
+// trailing garbage. Returns false on any malformed value.
+bool parseUnsigned(const std::string& text, unsigned long& out) {
+    if (text.empty() || text[0] < '0' || text[0] > '9') {
         return false;
     }
-    unsigned char diff = 0;
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        diff |= static_cast<unsigned char>(a[i]) ^
-                static_cast<unsigned char>(b[i]);
+    try {
+        std::size_t pos = 0;
+        const unsigned long value = std::stoul(text, &pos);
+        if (pos != text.size()) {
+            return false;
+        }
+        out = value;
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+bool constantTimeEquals(const std::string& a, const std::string& b) {
+    // Fold the length difference into the result instead of returning early, so
+    // the comparison time does not reveal the length of the secret.
+    const std::size_t max_size = a.size() > b.size() ? a.size() : b.size();
+    unsigned char diff =
+        static_cast<unsigned char>(a.size() == b.size() ? 0 : 1);
+    for (std::size_t i = 0; i < max_size; ++i) {
+        const unsigned char ca =
+            i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+        const unsigned char cb =
+            i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+        diff |= ca ^ cb;
     }
     return diff == 0;
 }
@@ -66,8 +97,7 @@ bool authorized(const daemon_agent::HttpRequest& request,
     if (token.empty()) {
         return true;  // authentication disabled
     }
-    return constantTimeEquals(request.authorization, "Bearer " + token) ||
-           constantTimeEquals(request.authorization, token);
+    return constantTimeEquals(request.authorization, "Bearer " + token);
 }
 
 daemon_agent::HttpResponse makeError(int status, const std::string& message) {
@@ -164,7 +194,13 @@ int main(int argc, char** argv) {
         if (arg == "--address" && i + 1 < argc) {
             address = argv[++i];
         } else if (arg == "--port" && i + 1 < argc) {
-            port = static_cast<unsigned short>(std::stoi(argv[++i]));
+            unsigned long value = 0;
+            if (!parseUnsigned(argv[++i], value) || value == 0 ||
+                value > 65535) {
+                std::cerr << "daemon-agent-server: invalid --port\n";
+                return 1;
+            }
+            port = static_cast<unsigned short>(value);
         } else if (arg == "--db-connection" && i + 1 < argc) {
             db_connection = argv[++i];
         } else if (arg == "--tls-cert" && i + 1 < argc) {
@@ -172,10 +208,19 @@ int main(int argc, char** argv) {
         } else if (arg == "--tls-key" && i + 1 < argc) {
             tls_key = argv[++i];
         } else if (arg == "--max-body-bytes" && i + 1 < argc) {
-            limits.max_body_bytes =
-                static_cast<std::size_t>(std::stoull(argv[++i]));
+            unsigned long value = 0;
+            if (!parseUnsigned(argv[++i], value) || value == 0) {
+                std::cerr << "daemon-agent-server: invalid --max-body-bytes\n";
+                return 1;
+            }
+            limits.max_body_bytes = static_cast<std::size_t>(value);
         } else if (arg == "--timeout-seconds" && i + 1 < argc) {
-            limits.timeout = std::chrono::seconds(std::stoi(argv[++i]));
+            unsigned long value = 0;
+            if (!parseUnsigned(argv[++i], value) || value == 0) {
+                std::cerr << "daemon-agent-server: invalid --timeout-seconds\n";
+                return 1;
+            }
+            limits.timeout = std::chrono::seconds(value);
         } else if (arg == "-h" || arg == "--help") {
             std::cout
                 << "usage: daemon-agent-server [--address <addr>] "
@@ -195,8 +240,14 @@ int main(int argc, char** argv) {
 
     const std::string token = envOrDefault("DAEMON_AGENT_TOKEN", "");
     if (token.empty()) {
+        if (!isLoopbackAddress(address)) {
+            std::cerr << "daemon-agent-server: refusing to start without "
+                         "authentication on a non-loopback address; set "
+                         "DAEMON_AGENT_TOKEN or bind to a loopback address\n";
+            return 1;
+        }
         std::cout << "daemon-agent-server: authentication disabled "
-                     "(DAEMON_AGENT_TOKEN not set)\n";
+                     "(DAEMON_AGENT_TOKEN not set, loopback only)\n";
     }
 
     std::string error;
@@ -247,24 +298,32 @@ int main(int argc, char** argv) {
     std::unique_ptr<daemon_agent::HttpsServer> https_server;
     unsigned short bound_port = port;
 
-    if (!tls_cert.empty() && !tls_key.empty()) {
-        ssl = std::make_unique<boost::asio::ssl::context>(
-            boost::asio::ssl::context::tls_server);
-        ssl->set_options(boost::asio::ssl::context::default_workarounds |
-                         boost::asio::ssl::context::no_sslv2 |
-                         boost::asio::ssl::context::no_sslv3);
-        ssl->use_certificate_chain_file(tls_cert);
-        ssl->use_private_key_file(tls_key, boost::asio::ssl::context::pem);
-        https_server = std::make_unique<daemon_agent::HttpsServer>(
-            io, address, port, limits, *ssl, handler);
-        https_server->start();
-        bound_port = https_server->port();
-        std::cout << "daemon-agent-server: TLS enabled\n";
-    } else {
-        http_server = std::make_unique<daemon_agent::HttpServer>(
-            io, address, port, limits, handler);
-        http_server->start();
-        bound_port = http_server->port();
+    try {
+        if (!tls_cert.empty() && !tls_key.empty()) {
+            ssl = std::make_unique<boost::asio::ssl::context>(
+                boost::asio::ssl::context::tls_server);
+            ssl->set_options(boost::asio::ssl::context::default_workarounds |
+                             boost::asio::ssl::context::no_sslv2 |
+                             boost::asio::ssl::context::no_sslv3 |
+                             boost::asio::ssl::context::no_tlsv1 |
+                             boost::asio::ssl::context::no_tlsv1_1);
+            ssl->use_certificate_chain_file(tls_cert);
+            ssl->use_private_key_file(tls_key, boost::asio::ssl::context::pem);
+            https_server = std::make_unique<daemon_agent::HttpsServer>(
+                io, address, port, limits, *ssl, handler);
+            https_server->start();
+            bound_port = https_server->port();
+            std::cout << "daemon-agent-server: TLS enabled\n";
+        } else {
+            http_server = std::make_unique<daemon_agent::HttpServer>(
+                io, address, port, limits, handler);
+            http_server->start();
+            bound_port = http_server->port();
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "daemon-agent-server: cannot start listener: " << e.what()
+                  << "\n";
+        return 1;
     }
 
     // Periodically purge data older than the retention window.
@@ -278,8 +337,14 @@ int main(int argc, char** argv) {
                     return;
                 }
                 std::string purge_error;
-                metrics_store.purgeOlderThan(retention_days, purge_error);
-                log_store.purgeOlderThan(retention_days, purge_error);
+                if (!metrics_store.purgeOlderThan(retention_days, purge_error)) {
+                    std::cerr << "daemon-agent-server: metrics purge failed: "
+                              << purge_error << "\n";
+                }
+                if (!log_store.purgeOlderThan(retention_days, purge_error)) {
+                    std::cerr << "daemon-agent-server: logs purge failed: "
+                              << purge_error << "\n";
+                }
                 (*tick)();
             });
         };

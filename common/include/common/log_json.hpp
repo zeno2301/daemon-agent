@@ -18,8 +18,9 @@ inline std::string toJson(const LogRecord& record);
 namespace detail {
 
 inline void appendJsonString(std::string& out, std::string_view value) {
+    static const char kHex[] = "0123456789abcdef";
     out += '"';
-    for (char c : value) {
+    for (unsigned char c : value) {
         switch (c) {
             case '"':
                 out += "\\\"";
@@ -37,7 +38,13 @@ inline void appendJsonString(std::string& out, std::string_view value) {
                 out += "\t";
                 break;
             default:
-                out += c;
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += kHex[(c >> 4) & 0x0F];
+                    out += kHex[c & 0x0F];
+                } else {
+                    out += c;
+                }
                 break;
         }
     }

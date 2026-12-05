@@ -8,9 +8,10 @@ namespace {
 
 // Escapes a string so it can be embedded as a JSON string value.
 std::string escapeJson(std::string_view value) {
+    static const char kHex[] = "0123456789abcdef";
     std::string out;
     out.reserve(value.size());
-    for (char c : value) {
+    for (unsigned char c : value) {
         switch (c) {
             case '"':
                 out += "\\\"";
@@ -28,7 +29,13 @@ std::string escapeJson(std::string_view value) {
                 out += "\t";
                 break;
             default:
-                out += c;
+                if (c < 0x20) {
+                    out += "\\u00";
+                    out += kHex[(c >> 4) & 0x0F];
+                    out += kHex[c & 0x0F];
+                } else {
+                    out += c;
+                }
                 break;
         }
     }
@@ -44,16 +51,21 @@ std::string makeLabels(std::string_view key, std::string_view value) {
 }
 
 // Appends every numeric field of `object` as a sample named `<prefix><field>`.
-void appendNumericFields(const json::Value& object, std::string_view prefix,
+// Returns false once `kMaxSamplesPerSnapshot` samples have been collected, so
+// an oversized snapshot is rejected instead of being written to the database.
+bool appendNumericFields(const json::Value& object, std::string_view prefix,
                          std::string_view label_key, std::string_view label_value,
                          std::vector<MetricSample>& out) {
     if (!object.isObject()) {
-        return;
+        return true;
     }
     const std::string labels = makeLabels(label_key, label_value);
     for (const json::Value::Member& member : object.asObject()) {
         if (!member.second.isNumber()) {
             continue;
+        }
+        if (out.size() >= kMaxSamplesPerSnapshot) {
+            return false;
         }
         MetricSample sample;
         sample.metric = std::string(prefix) + member.first;
@@ -61,6 +73,7 @@ void appendNumericFields(const json::Value& object, std::string_view prefix,
         sample.labels = labels;
         out.push_back(std::move(sample));
     }
+    return true;
 }
 
 }  // namespace
@@ -74,14 +87,18 @@ bool flattenSnapshot(const json::Value& snapshot,
     // CPU: aggregate plus per-core values.
     if (const json::Value* cpu = snapshot.find("cpu")) {
         if (const json::Value* aggregate = cpu->find("aggregate")) {
-            appendNumericFields(*aggregate, "cpu_", {}, {}, out);
+            if (!appendNumericFields(*aggregate, "cpu_", {}, {}, out)) {
+                return false;
+            }
         }
         if (const json::Value* cores = cpu->find("cores")) {
             if (cores->isArray()) {
                 const json::Value::Array& array = cores->asArray();
                 for (std::size_t i = 0; i < array.size(); ++i) {
-                    appendNumericFields(array[i], "cpu_core_", "core",
-                                        std::to_string(i), out);
+                    if (!appendNumericFields(array[i], "cpu_core_", "core",
+                                             std::to_string(i), out)) {
+                        return false;
+                    }
                 }
             }
         }
@@ -89,7 +106,9 @@ bool flattenSnapshot(const json::Value& snapshot,
 
     // Memory.
     if (const json::Value* memory = snapshot.find("memory")) {
-        appendNumericFields(*memory, "memory_", {}, {}, out);
+        if (!appendNumericFields(*memory, "memory_", {}, {}, out)) {
+            return false;
+        }
     }
 
     // Network interfaces.
@@ -103,7 +122,10 @@ bool flattenSnapshot(const json::Value& snapshot,
                             name = name_value->asString();
                         }
                     }
-                    appendNumericFields(iface, "network_", "iface", name, out);
+                    if (!appendNumericFields(iface, "network_", "iface", name,
+                                             out)) {
+                        return false;
+                    }
                 }
             }
         }
@@ -111,7 +133,9 @@ bool flattenSnapshot(const json::Value& snapshot,
 
     // Load average and uptime.
     if (const json::Value* load = snapshot.find("load")) {
-        appendNumericFields(*load, "", {}, {}, out);
+        if (!appendNumericFields(*load, "", {}, {}, out)) {
+            return false;
+        }
     }
 
     return true;

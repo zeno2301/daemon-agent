@@ -47,7 +47,18 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
         if (key == "server_host") {
             out.server_host = value;
         } else if (key == "server_port") {
-            out.server_port = value;
+            try {
+                std::size_t pos = 0;
+                const int port = std::stoi(value, &pos);
+                if (pos != value.size() || port <= 0 || port > 65535) {
+                    throw std::out_of_range("invalid port");
+                }
+                out.server_port = value;
+            } catch (const std::exception&) {
+                error = "line " + std::to_string(line_number) +
+                        ": server_port must be an integer in 1..65535";
+                return false;
+            }
         } else if (key == "metrics_path") {
             out.metrics_path = value;
         } else if (key == "logs_path") {

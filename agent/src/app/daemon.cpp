@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include <boost/asio/ssl/host_name_verification.hpp>
+
 #include "common/log_json.hpp"
 #include "common/log_parser.hpp"
 #include "common/metrics_json.hpp"
@@ -25,15 +27,20 @@ Daemon::Daemon(AgentConfig config)
         namespace ssl = boost::asio::ssl;
         ssl_ctx_.set_options(ssl::context::default_workarounds |
                              ssl::context::no_sslv2 |
-                             ssl::context::no_sslv3);
+                             ssl::context::no_sslv3 |
+                             ssl::context::no_tlsv1 |
+                             ssl::context::no_tlsv1_1);
+        // Always verify both the server certificate chain and its host name.
+        // When no explicit CA is configured, fall back to the system trust
+        // store instead of silently disabling verification.
         if (!config_.tls_ca.empty()) {
             ssl_ctx_.load_verify_file(config_.tls_ca);
-            ssl_ctx_.set_verify_mode(ssl::verify_peer);
         } else {
-            std::cerr << "daemon-agent: warning: TLS enabled without tls_ca; "
-                         "server certificate verification is disabled\n";
-            ssl_ctx_.set_verify_mode(ssl::verify_none);
+            ssl_ctx_.set_default_verify_paths();
         }
+        ssl_ctx_.set_verify_mode(ssl::verify_peer);
+        ssl_ctx_.set_verify_callback(
+            ssl::host_name_verification(config_.server_host));
     }
 }
 
@@ -116,18 +123,23 @@ void Daemon::sendJson(const std::string& path, std::string body,
         }
     };
 
+    // The token is sent as a Bearer credential, matching the server's scheme.
+    const std::string authorization =
+        config_.auth_token.empty() ? std::string()
+                                   : "Bearer " + config_.auth_token;
+
     if (config_.tls) {
         AsyncHttpsClient::StreamType stream(io_, ssl_ctx_);
         auto client = std::make_shared<AsyncHttpsClient>(
             io_, std::move(stream), config_.server_host, config_.server_port);
-        client->post(path, "application/json", std::move(body),
-                     config_.auth_token, onResponse);
+        client->post(path, "application/json", std::move(body), authorization,
+                     onResponse);
     } else {
         auto client = std::make_shared<AsyncHttpClient>(
             io_, boost::asio::ip::tcp::socket(io_), config_.server_host,
             config_.server_port);
-        client->post(path, "application/json", std::move(body),
-                     config_.auth_token, onResponse);
+        client->post(path, "application/json", std::move(body), authorization,
+                     onResponse);
     }
 }
 
