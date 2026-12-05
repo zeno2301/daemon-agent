@@ -9,6 +9,10 @@ ExecStart=/usr/local/bin/daemon-agent --config /etc/daemon-agent/agent.conf
 Restart=on-failure
 RestartSec=5
 
+# Run as an unprivileged, dedicated system user/group instead of root.
+User=daemon-agent
+Group=daemon-agent
+
 # Run with minimal privileges.
 NoNewPrivileges=true
 ProtectSystem=strict

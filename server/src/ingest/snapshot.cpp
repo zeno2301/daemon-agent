@@ -3,51 +3,18 @@
 #include <string>
 #include <string_view>
 
+#include "common/json_escape.hpp"
+
 namespace daemon_agent {
 namespace {
-
-// Escapes a string so it can be embedded as a JSON string value.
-std::string escapeJson(std::string_view value) {
-    static const char kHex[] = "0123456789abcdef";
-    std::string out;
-    out.reserve(value.size());
-    for (unsigned char c : value) {
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '	':
-                out += "\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += kHex[(c >> 4) & 0x0F];
-                    out += kHex[c & 0x0F];
-                } else {
-                    out += c;
-                }
-                break;
-        }
-    }
-    return out;
-}
 
 // Builds a JSON object with a single string label, or "{}" when key is empty.
 std::string makeLabels(std::string_view key, std::string_view value) {
     if (key.empty()) {
         return "{}";
     }
-    return "{\"" + escapeJson(key) + "\":\"" + escapeJson(value) + "\"}";
+    return "{\"" + detail::escapeJson(key) + "\":\"" + detail::escapeJson(value) +
+           "\"}";
 }
 
 // Appends every numeric field of `object` as a sample named `<prefix><field>`.

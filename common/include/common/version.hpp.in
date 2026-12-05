@@ -2,7 +2,7 @@
 
 namespace daemon_agent {
 
-inline constexpr const char* kVersion = "@PROJECT_VERSION@";
+// Human-readable project version, generated from the CMake project version.
 inline constexpr const char* kVersionString = "@PROJECT_VERSION@";
 
 }  // namespace daemon_agent

@@ -172,7 +172,7 @@ bool ProcReader::readMemory(MemoryMetrics& out, const std::string& path) {
         }
     }
 
-    out = metrics;
+    out = std::move(metrics);
     return true;
 }
 
