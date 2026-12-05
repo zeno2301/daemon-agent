@@ -60,8 +60,18 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
                 return false;
             }
         } else if (key == "metrics_path") {
+            if (value.empty() || value[0] != '/') {
+                error = "line " + std::to_string(line_number) +
+                        ": metrics_path must start with '/'";
+                return false;
+            }
             out.metrics_path = value;
         } else if (key == "logs_path") {
+            if (value.empty() || value[0] != '/') {
+                error = "line " + std::to_string(line_number) +
+                        ": logs_path must start with '/'";
+                return false;
+            }
             out.logs_path = value;
         } else if (key == "log_path") {
             out.log_path = value;

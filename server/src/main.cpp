@@ -2,6 +2,7 @@
 #include <boost/asio/ssl.hpp>
 
 #include <chrono>
+#include <csignal>
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
@@ -345,6 +346,14 @@ int main(int argc, char** argv) {
                   << "\n";
         return 1;
     }
+
+    // Stop the io_context on SIGINT/SIGTERM so the process shuts down cleanly
+    // (in-flight work is allowed to finish before io.run() returns).
+    boost::asio::signal_set signals(io, SIGINT, SIGTERM);
+    signals.async_wait([&io](const boost::system::error_code&, int) {
+        std::cout << "daemon-agent-server: shutting down\n";
+        io.stop();
+    });
 
     // Periodically purge data older than the retention window.
     if (retention_days > 0) {

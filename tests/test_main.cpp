@@ -1,7 +1,10 @@
+#include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
 
+#include "collector/log_tailer.hpp"
 #include "common/log_parser.hpp"
 #include "common/log_record.hpp"
 #include "db/metrics_store.hpp"
@@ -94,12 +97,46 @@ void testFlatten() {
     check(found_iface, "flatten: labels network interfaces");
 }
 
+void testLogTailer() {
+    const std::string path = "daemon-agent-tailer-test.log";
+    const std::string line1 =
+        "2026-12-05T10:15:30Z INFO  [net] 10.0.0.1:443 -> 10.0.0.2:51234 200 "
+        "1024\n";
+    const std::string line2_partial =
+        "2026-12-05T10:15:31Z INFO  [net] 10.0.0.1:443 -> 10.0.0.2:51234 200 "
+        "2048";
+
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << line1 << line2_partial;
+    }
+
+    daemon_agent::LogTailer tailer(path);
+    std::string buffer;
+    std::string error;
+    check(tailer.readNew(buffer, error), "tailer: reads the file");
+    check(buffer == line1,
+          "tailer: emits only complete lines (holds back the partial line)");
+
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
+        out << " 4096\n";
+    }
+    buffer.clear();
+    check(tailer.readNew(buffer, error), "tailer: reads appended data");
+    check(buffer == line2_partial + " 4096\n",
+          "tailer: completes the split line on the next pass");
+
+    std::remove(path.c_str());
+}
+
 }  // namespace
 
 int main() {
     testJson();
     testLogParser();
     testFlatten();
+    testLogTailer();
 
     if (g_failures == 0) {
         std::cout << "all tests passed\n";

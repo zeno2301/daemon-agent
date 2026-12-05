@@ -54,17 +54,22 @@ bool LogTailer::readNew(std::string& out, std::string& error) {
     }
     chunk.resize(static_cast<std::size_t>(got));
 
-    // When more data remains than we read in this pass, stop at the last
-    // newline so a log line is never split across batches. A single line
-    // longer than the limit is skipped to keep memory bounded.
-    if (available > to_read) {
-        const std::size_t newline = chunk.find_last_of('\n');
-        if (newline == std::string::npos) {
+    // Emit only complete lines: stop at the last newline and leave any trailing
+    // partial line unread (offset_ is not advanced past it) so it is picked up,
+    // and completed, on the next pass. This prevents a half-written line from
+    // being parsed as a bogus record and then lost.
+    const std::size_t newline = chunk.find_last_of('\n');
+    if (newline == std::string::npos) {
+        // No newline in this window. If more data is pending the current line is
+        // longer than kMaxReadBytes: skip it to keep memory and progress
+        // bounded. Otherwise it is an as-yet-unterminated last line, so wait
+        // for more data.
+        if (available > to_read) {
             offset_ += chunk.size();
-            return true;
         }
-        chunk.resize(newline + 1);
+        return true;
     }
+    chunk.resize(newline + 1);
 
     offset_ += chunk.size();
     out += chunk;

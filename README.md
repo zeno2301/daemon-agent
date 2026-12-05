@@ -79,12 +79,14 @@ sudo apt install libboost-all-dev libpqxx-dev libssl-dev
 │       ├── json/           # минимальный JSON-парсер
 │       ├── ingest/         # разбор метрик и логов
 │       └── db/             # запись в PostgreSQL (libpqxx)
-└── deploy/                 # развёртывание
-    ├── docker-compose.yml  # PostgreSQL + Grafana
-    ├── initdb/             # SQL-схема
-    ├── grafana/            # провижининг датасорса и дашборда
-    ├── agent.conf          # пример конфигурации агента
-    └── daemon-agent.service# systemd-юнит агента
+├── tests/                  # юнит-тесты (CTest)
+├── deploy/                 # развёртывание
+│   ├── docker-compose.yml  # PostgreSQL + Grafana
+│   ├── initdb/             # SQL-схема
+│   ├── grafana/            # провижининг датасорса и дашборда
+│   ├── agent.conf          # пример конфигурации агента
+│   └── daemon-agent.service# systemd-юнит агента
+└── .sourcecraft/           # конфигурация CI (build-and-test)
 ```
 
 ## Сборка
@@ -109,15 +111,21 @@ ctest --test-dir build --output-on-failure
 
 ### 1. База данных и Grafana
 
+Пароли обязательны и задаются через переменные окружения (или файл `.env` в
+каталоге `deploy`):
+
 ```bash
 cd deploy
+export POSTGRES_PASSWORD='<пароль БД>'
+export GF_ADMIN_PASSWORD='<пароль администратора Grafana>'
 docker compose up -d
 ```
 
 После старта:
 
-- PostgreSQL — `localhost:5432` (БД `metrics`, пользователь `daemon_agent`);
-- Grafana — <http://localhost:3000> (`admin` / `admin`).
+- PostgreSQL — `127.0.0.1:5432` (БД `metrics`, пользователь `daemon_agent`);
+- Grafana — <http://127.0.0.1:3000> (пользователь `admin`, пароль из
+  `GF_ADMIN_PASSWORD`).
 
 Схема таблиц создаётся автоматически из `deploy/initdb/01_schema.sql`, а
 датасорс и дашборд — из `deploy/grafana/provisioning/`.
@@ -125,13 +133,17 @@ docker compose up -d
 ### 2. Сервер
 
 ```bash
-./build/server/daemon-agent-server \
+PGPASSWORD='<пароль БД>' DAEMON_AGENT_TOKEN='<общий токен>' \
+    ./build/server/daemon-agent-server \
     --address 0.0.0.0 \
     --port 8080 \
-    --db-connection "host=127.0.0.1 port=5432 dbname=metrics user=daemon_agent password=daemon_agent"
+    --db-connection "host=127.0.0.1 port=5432 dbname=metrics user=daemon_agent"
 ```
 
-Сервер при старте подключается к PostgreSQL и создаёт схему, если её ещё нет.
+Строка подключения не содержит пароля: он читается libpq из переменной
+`PGPASSWORD`. При прослушивании не‑loopback‑адреса сервер требует задать
+`DAEMON_AGENT_TOKEN` (иначе откажется стартовать). Сервер при старте
+подключается к PostgreSQL и создаёт схему, если её ещё нет.
 
 ### 3. Агент
 
@@ -153,6 +165,7 @@ docker compose up -d
 | `logs_path`        | `/api/v1/logs`     | Эндпоинт приёма логов                          |
 | `interval_seconds` | `5`                | Интервал сбора и отправки, в секундах          |
 | `log_path`         | *(пусто)*          | Путь к лог-файлу; пусто отключает сбор логов   |
+| `host_id`          | *(пусто)*          | Идентификатор хоста (заголовок `X-Daemon-Agent-Host`); пусто — системное имя хоста |
 | `auth_token`       | *(пусто)*          | Токен для заголовка Authorization              |
 | `tls`              | `false`            | Использовать TLS (HTTPS)                        |
 | `tls_ca`           | *(пусто)*          | PEM-файл с CA-сертификатом для проверки сервера |
@@ -182,11 +195,15 @@ docker compose up -d
 ## Безопасность
 
 - **Аутентификация**: если задан `DAEMON_AGENT_TOKEN`, сервер требует заголовок
-  `Authorization: Bearer <token>`; иначе возвращает `401`.
+  `Authorization: Bearer <token>`; иначе возвращает `401`. При прослушивании
+  не‑loopback‑адреса токен обязателен — без него сервер не стартует.
 - **TLS**: сервер включает HTTPS при заданных `--tls-cert`/`--tls-key`; агент
-  подключается по TLS при `tls = true`.
+  подключается по TLS при `tls = true` и всегда проверяет цепочку сертификата и
+  имя хоста.
 - **Лимиты**: размер заголовков и тела запроса ограничен (защита от
-  переполнения памяти), а на соединение навешан таймаут (защита от slowloris).
+  переполнения памяти), на соединение и на TLS‑handshake навешан таймаут
+  (защита от slowloris), ограничены число одновременных соединений и размер
+  батчей метрик/логов.
 - **Учётные данные**: не хранятся в коде — берутся из окружения
   (`DAEMON_AGENT_DB`, `PGPASSWORD`, переменные `docker compose`).
 
@@ -241,7 +258,7 @@ docker compose up -d
 |----------|--------------------|---------------------------------------|
 | `id`     | `BIGSERIAL`        | Первичный ключ                        |
 | `ts`     | `TIMESTAMPTZ`      | Время записи (`now()`)                |
-| `host`   | `TEXT`             | IP хоста-агента                       |
+| `host`   | `TEXT`             | Идентификатор хоста-агента (`host_id` или IP) |
 | `metric` | `TEXT`             | Имя метрики                           |
 | `value`  | `DOUBLE PRECISION` | Значение                              |
 | `labels` | `JSONB`            | Метки (например, `{"iface":"eth0"}`)  |
@@ -273,7 +290,7 @@ docker compose up -d
 Grafana автоматически подключается к PostgreSQL и получает дашборд
 «daemon-agent metrics» с панелями: CPU user, доступная память, сетевой трафик
 по интерфейсам, load average, средний CPU из минутного rollup и объём сетевых
-логов по уровням. Дашборд обновляется каждые 30 секунд.
+логов по уровням. Дашборд обновляется каждые 10 секунд.
 
 ## Развёртывание агента как сервиса (systemd)
 

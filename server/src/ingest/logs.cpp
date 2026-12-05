@@ -43,6 +43,10 @@ bool parseLogEntries(const json::Value& document,
             error = "log record must be a JSON object";
             return false;
         }
+        if (out.size() >= kMaxLogEntriesPerRequest) {
+            error = "too many log records in one request";
+            return false;
+        }
         LogEntry entry;
         entry.timestamp = readString(item, "timestamp");
         entry.level = readString(item, "level");

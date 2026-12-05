@@ -405,10 +405,31 @@ void HttpsServer::doAccept() {
                     connection_count_->fetch_add(1);
                     std::shared_ptr<std::atomic<std::size_t>> counter =
                         connection_count_;
+
+                    // Bound the TLS handshake so a client that connects but
+                    // never completes it cannot hold a connection slot open.
+                    auto handshake_timer =
+                        std::make_shared<boost::asio::steady_timer>(
+                            tls->get_executor());
+                    handshake_timer->expires_after(limits_.timeout);
+                    handshake_timer->async_wait(
+                        [tls](const boost::system::error_code& timer_ec) {
+                            if (!timer_ec) {
+                                // Timed out: closing the socket aborts the
+                                // pending handshake, which then releases the
+                                // connection slot.
+                                boost::system::error_code close_ec;
+                                tls->lowest_layer().close(close_ec);
+                            }
+                        });
+
                     tls->async_handshake(
                         boost::asio::ssl::stream_base::server,
-                        [this, tls, remote = std::move(remote), counter](
+                        [this, tls, remote = std::move(remote), counter,
+                         handshake_timer](
                             const boost::system::error_code& hs_ec) mutable {
+                            boost::system::error_code cancel_ec;
+                            handshake_timer->cancel(cancel_ec);
                             if (!hs_ec) {
                                 std::make_shared<HttpConnectionT<TlsStream>>(
                                     std::move(*tls), std::move(remote), limits_,

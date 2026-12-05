@@ -17,6 +17,22 @@ std::string limitLength(std::string_view value) {
     return std::string(value.substr(0, kMaxFieldLength));
 }
 
+// Accepts only strings shaped like an ISO-8601 date/time (YYYY-MM-DD...). Any
+// other value is stored as NULL instead of failing the whole batch when
+// PostgreSQL rejects the cast.
+bool looksLikeTimestamp(std::string_view value) {
+    if (value.size() < 10) {
+        return false;
+    }
+    const std::size_t digit_positions[] = {0, 1, 2, 3, 5, 6, 8, 9};
+    for (std::size_t i : digit_positions) {
+        if (value[i] < '0' || value[i] > '9') {
+            return false;
+        }
+    }
+    return value[4] == '-' && value[7] == '-';
+}
+
 }  // namespace
 
 LogStore::LogStore(std::string connection_string)
@@ -100,15 +116,19 @@ bool LogStore::insertLogs(const std::string& host,
         pqxx::work txn(*connection_);
         for (const LogEntry& entry : entries) {
             const std::string level = limitLength(entry.level);
+            const std::string log_time =
+                looksLikeTimestamp(entry.timestamp)
+                    ? limitLength(entry.timestamp)
+                    : std::string();
             txn.exec_params(
                 "INSERT INTO network_logs "
                 "  (host, log_time, level, component, source, destination, "
                 "   status, bytes) "
                 "VALUES ($1, NULLIF($2, '')::timestamptz, $3, $4, $5, $6, $7, "
                 "        $8)",
-                host, limitLength(entry.timestamp), level,
-                limitLength(entry.component), limitLength(entry.source),
-                limitLength(entry.destination), limitLength(entry.status),
+                host, log_time, level, limitLength(entry.component),
+                limitLength(entry.source), limitLength(entry.destination),
+                limitLength(entry.status),
                 static_cast<long long>(entry.bytes));
 
             txn.exec_params(
