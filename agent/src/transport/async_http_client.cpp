@@ -26,6 +26,7 @@ void AsyncHttpClientT<Stream>::post(std::string path,
                                     std::string content_type,
                                     std::string body,
                                     std::string authorization,
+                                    std::string extra_headers,
                                     Handler handler) {
     handler_ = std::move(handler);
 
@@ -38,6 +39,9 @@ void AsyncHttpClientT<Stream>::post(std::string path,
     request_ += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     if (!authorization.empty()) {
         request_ += "Authorization: " + authorization + "\r\n";
+    }
+    if (!extra_headers.empty()) {
+        request_ += extra_headers;
     }
     request_ += "Connection: close\r\n\r\n";
     request_ += body;

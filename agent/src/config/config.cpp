@@ -65,6 +65,8 @@ bool loadConfig(const std::string& path, AgentConfig& out, std::string& error) {
             out.logs_path = value;
         } else if (key == "log_path") {
             out.log_path = value;
+        } else if (key == "host_id") {
+            out.host_id = value;
         } else if (key == "auth_token") {
             out.auth_token = value;
         } else if (key == "tls") {

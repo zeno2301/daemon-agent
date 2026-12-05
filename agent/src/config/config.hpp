@@ -15,6 +15,10 @@ struct AgentConfig {
     // Path to the network log file to tail. Empty disables log collection.
     std::string log_path;
 
+    // Stable identifier reported to the server as the host name. When empty,
+    // the system host name is used.
+    std::string host_id;
+
     // Optional shared token sent as an Authorization: Bearer header.
     std::string auth_token;
 
@@ -28,7 +32,7 @@ struct AgentConfig {
 
 // Loads configuration from `path`. Recognised keys:
 //   server_host, server_port, metrics_path, logs_path, interval_seconds,
-//   log_path, auth_token, tls, tls_ca.
+//   log_path, host_id, auth_token, tls, tls_ca.
 // Unknown keys and invalid values are reported through `error`.
 // Returns false on I/O failure or invalid content.
 bool loadConfig(const std::string& path, AgentConfig& out, std::string& error);

@@ -40,8 +40,11 @@ public:
     // Sends "POST <path>" with the given body. `handler` is invoked exactly
     // once, on the io_context thread, when the request completes or fails.
     // `authorization` (may be empty) is sent as the Authorization header.
+    // `extra_headers` (may be empty) holds additional raw header lines, each
+    // terminated by CRLF.
     void post(std::string path, std::string content_type, std::string body,
-              std::string authorization, Handler handler);
+              std::string authorization, std::string extra_headers,
+              Handler handler);
 
 private:
     static constexpr bool kIsTls =

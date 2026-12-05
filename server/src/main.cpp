@@ -117,7 +117,27 @@ daemon_agent::HttpResponse makeAccepted(std::size_t count) {
     return response;
 }
 
+// Keeps only printable characters and caps the length, so a host identifier
+// from an authenticated agent cannot corrupt logs or the database.
+std::string sanitizeHost(const std::string& value) {
+    std::string out;
+    out.reserve(value.size());
+    for (unsigned char c : value) {
+        if (c >= 0x20 && c != 0x7F) {
+            out += static_cast<char>(c);
+        }
+        if (out.size() >= 255) {
+            break;
+        }
+    }
+    return out;
+}
+
 std::string hostOf(const daemon_agent::HttpRequest& request) {
+    const std::string agent_host = sanitizeHost(request.agent_host);
+    if (!agent_host.empty()) {
+        return agent_host;
+    }
     return request.remote_address.empty() ? "unknown" : request.remote_address;
 }
 

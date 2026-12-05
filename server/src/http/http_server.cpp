@@ -198,6 +198,8 @@ void HttpConnectionT<Stream>::parseHeaders(const std::string& headers) {
             reject_request_ = true;
         } else if (name == "authorization") {
             request_.authorization = value;
+        } else if (name == "x-daemon-agent-host") {
+            request_.agent_host = value;
         }
     }
 

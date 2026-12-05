@@ -1,3 +1,4 @@
+#include <exception>
 #include <iostream>
 #include <string>
 #include <utility>
@@ -42,6 +43,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    daemon_agent::Daemon daemon(std::move(config));
-    return daemon.run();
+    try {
+        daemon_agent::Daemon daemon(std::move(config));
+        return daemon.run();
+    } catch (const std::exception& e) {
+        std::cerr << "daemon-agent: fatal: " << e.what() << "\n";
+        return 1;
+    }
 }

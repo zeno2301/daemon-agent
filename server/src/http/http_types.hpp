@@ -11,6 +11,7 @@ struct HttpRequest {
     std::string body;
     std::string remote_address;   // peer IP, used to identify the reporting host
     std::string authorization;    // value of the Authorization header, if any
+    std::string agent_host;       // optional agent-supplied host identifier
 };
 
 // A minimal HTTP response.
