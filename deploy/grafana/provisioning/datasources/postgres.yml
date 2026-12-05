@@ -1,0 +1,17 @@
+apiVersion: 1
+
+datasources:
+  - name: daemon-agent-postgres
+    type: postgres
+    access: proxy
+    url: postgres:5432
+    database: metrics
+    user: daemon_agent
+    isDefault: true
+    editable: true
+    jsonData:
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false
+    secureJsonData:
+      password: daemon_agent

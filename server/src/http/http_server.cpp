@@ -85,7 +85,14 @@ void HttpServer::doAccept() {
 
 HttpConnection::HttpConnection(boost::asio::ip::tcp::socket socket,
                                HttpServer::RequestHandler handler)
-    : socket_(std::move(socket)), handler_(std::move(handler)) {}
+    : socket_(std::move(socket)), handler_(std::move(handler)) {
+    boost::system::error_code ec;
+    const boost::asio::ip::tcp::endpoint endpoint =
+        socket_.remote_endpoint(ec);
+    if (!ec) {
+        request_.remote_address = endpoint.address().to_string();
+    }
+}
 
 void HttpConnection::start() { doReadHeaders(); }
 

@@ -1,11 +1,15 @@
-# NOTE: PostgreSQL / libpqxx wiring will be added at the time-series
-# storage stage.
+# Dependencies are provided by system packages:
+#   apt install libboost-all-dev libpqxx-dev
 find_package(Boost REQUIRED COMPONENTS system)
 find_package(Threads REQUIRED)
+find_package(libpqxx REQUIRED)
 
 add_executable(daemon-agent-server
     src/main.cpp
     src/http/http_server.cpp
+    src/db/metrics_store.cpp
+    src/ingest/snapshot.cpp
+    src/json/json.cpp
 )
 
 target_include_directories(daemon-agent-server
@@ -18,4 +22,5 @@ target_link_libraries(daemon-agent-server
         common
         Boost::system
         Threads::Threads
+        libpqxx::pqxx
 )

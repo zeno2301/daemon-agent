@@ -1,1 +1,50 @@
+# Backing services for the metrics pipeline.
+#
+#   PostgreSQL stores the time-series samples written by daemon-agent-server.
+#   Grafana reads the same database and renders the dashboards.
+#
+# Usage (from the `deploy` directory):
+#   docker compose up -d
+#
+#   PostgreSQL: localhost:5432  (db=metrics, user=daemon_agent)
+#   Grafana:    http://localhost:3000  (admin / admin)
+services:
+  postgres:
+    image: postgres:16
+    container_name: daemon-agent-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: daemon_agent
+      POSTGRES_PASSWORD: daemon_agent
+      POSTGRES_DB: metrics
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U daemon_agent -d metrics"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
+  grafana:
+    image: grafana/grafana:11.1.0
+    container_name: daemon-agent-grafana
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+
+volumes:
+  postgres_data:
+  grafana_data:

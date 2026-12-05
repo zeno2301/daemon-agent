@@ -9,6 +9,7 @@ struct HttpRequest {
     std::string method;
     std::string path;
     std::string body;
+    std::string remote_address;  // peer IP, used to identify the reporting host
 };
 
 // A minimal HTTP response.
