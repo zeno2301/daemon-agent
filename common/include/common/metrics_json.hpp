@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "common/log_json.hpp"
 #include "common/metrics.hpp"
 
 namespace daemon_agent {
@@ -42,39 +43,8 @@ inline void appendDoubleField(std::string& out, const char* key, double value,
     out += std::to_string(value);
 }
 
-inline void appendJsonString(std::string& out, std::string_view value) {
-    static const char kHex[] = "0123456789abcdef";
-    out += '"';
-    for (unsigned char c : value) {
-        switch (c) {
-            case '"':
-                out += "\\\"";
-                break;
-            case '\\':
-                out += "\\\\";
-                break;
-            case '\n':
-                out += "\\n";
-                break;
-            case '\r':
-                out += "\\r";
-                break;
-            case '	':
-                out += "\t";
-                break;
-            default:
-                if (c < 0x20) {
-                    out += "\\u00";
-                    out += kHex[(c >> 4) & 0x0F];
-                    out += kHex[c & 0x0F];
-                } else {
-                    out += c;
-                }
-                break;
-        }
-    }
-    out += '"';
-}
+// appendJsonString is provided by common/log_json.hpp and shared here to avoid
+// duplicate definitions of the same inline helper.
 
 inline void appendStringField(std::string& out, const char* key,
                               std::string_view value, bool& first) {
