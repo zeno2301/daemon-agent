@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <fstream>
 #include <string>
 
@@ -23,6 +24,13 @@ private:
     std::string path_;
     std::ifstream file_;
     std::size_t offset_ = 0;
+
+    // Device/inode of the file currently being tailed. Used to detect
+    // rotation/replacement (e.g. by logrotate): a new file usually gets a new
+    // inode, so comparing identities is more reliable than watching the size.
+    std::uint64_t dev_ = 0;
+    std::uint64_t ino_ = 0;
+    bool haveId_ = false;
 };
 
 }  // namespace daemon_agent

@@ -133,6 +133,21 @@ void testLogTailer() {
     check(buffer == line2_partial + " 4096\n",
           "tailer: completes the split line on the next pass");
 
+    // Rotation: replace the file with a fresh one (new inode). The tailer must
+    // detect the identity change and start reading the new file from the top,
+    // even though the new file is not smaller than the old offset.
+    std::remove(path.c_str());
+    const std::string line3 =
+        "2026-12-05T10:16:00Z WARN  [net] 10.0.0.1:443 -> 10.0.0.2:51234 500 "
+        "8192\n";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out << line3;
+    }
+    buffer.clear();
+    check(tailer.readNew(buffer, error), "tailer: reads the rotated file");
+    check(buffer == line3, "tailer: detects rotation via inode change");
+
     std::remove(path.c_str());
 }
 

@@ -1,7 +1,10 @@
 #include "collector/log_tailer.hpp"
 
+#include <sys/stat.h>
+
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <ios>
 #include <istream>
 #include <iterator>
@@ -15,11 +18,37 @@ namespace {
 // remaining data is picked up on the next tick.
 constexpr std::size_t kMaxReadBytes = 256 * 1024;
 
+// Returns the device and inode of `path`. Returns false when the file cannot be
+// stat'ed (e.g. it does not exist yet).
+bool fileIdentity(const std::string& path, std::uint64_t& dev, std::uint64_t& ino) {
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) {
+        return false;
+    }
+    dev = static_cast<std::uint64_t>(st.st_dev);
+    ino = static_cast<std::uint64_t>(st.st_ino);
+    return true;
+}
+
 }  // namespace
 
 LogTailer::LogTailer(std::string path) : path_(std::move(path)) {}
 
 bool LogTailer::readNew(std::string& out, std::string& error) {
+    // Query the current file identity first. Comparing device/inode detects
+    // rotation/replacement even when the new file is larger than our offset,
+    // which a size-only check would miss.
+    std::uint64_t dev = 0;
+    std::uint64_t ino = 0;
+    const bool haveId = fileIdentity(path_, dev, ino);
+
+    if (file_.is_open() && haveId_ && haveId && (dev != dev_ || ino != ino_)) {
+        // The path now points to a different file: the log was rotated or
+        // replaced. Reopen and restart reading from the beginning.
+        file_.close();
+        offset_ = 0;
+    }
+
     if (!file_.is_open()) {
         file_.open(path_, std::ios::binary);
         if (!file_.is_open()) {
@@ -28,8 +57,14 @@ bool LogTailer::readNew(std::string& out, std::string& error) {
         }
     }
 
-    // Detect truncation or rotation: if the file shrank below our offset,
-    // restart reading from the beginning.
+    if (haveId) {
+        dev_ = dev;
+        ino_ = ino;
+        haveId_ = true;
+    }
+
+    // Detect truncation (e.g. `> file` or copytruncate rotation): if the file
+    // shrank below our offset, restart reading from the beginning.
     file_.clear();
     file_.seekg(0, std::ios::end);
     const std::streamoff size = file_.tellg();
