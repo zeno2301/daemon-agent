@@ -48,8 +48,15 @@ inline void appendJsonString(std::string& out, std::string_view value) {
 // surrounding quotes. Handy when a string is assembled by concatenation.
 inline std::string escapeJson(std::string_view value) {
     std::string out;
-    out.reserve(value.size());
+    out.reserve(value.size() + 2);
+    // appendJsonString emits the value as a quoted JSON string literal; strip
+    // the surrounding quotes so the result can be embedded inside a JSON string
+    // that the caller assembles itself (e.g. an object member).
     appendJsonString(out, value);
+    if (out.size() >= 2) {
+        out.erase(0, 1);
+        out.erase(out.size() - 1);
+    }
     return out;
 }
 

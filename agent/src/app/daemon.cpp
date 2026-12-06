@@ -39,7 +39,7 @@ std::string sanitizeHeaderValue(const std::string& value) {
     std::string out;
     out.reserve(value.size());
     for (unsigned char c : value) {
-        if (c >= 0x20 && c != 0x7F) {
+        if (c >= 0x20 && c <= 0x7E) {
             out += static_cast<char>(c);
         }
         if (out.size() >= 255) {

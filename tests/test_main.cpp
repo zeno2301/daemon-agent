@@ -71,6 +71,21 @@ void testLogParser() {
           "log parser: rejects a malformed line");
 }
 
+// Parses a label JSON object and returns true when `key` maps to the string
+// `expected`. This asserts that the labels produced by flattenSnapshot are
+// well-formed JSON; a plain substring check would miss quoting/escaping bugs.
+bool labelEquals(const std::string& labels, const char* key,
+                 const std::string& expected) {
+    daemon_agent::json::Value value;
+    std::string error;
+    if (!daemon_agent::json::parse(labels, value, error) || !value.isObject()) {
+        return false;
+    }
+    const daemon_agent::json::Value* member = value.find(key);
+    return member != nullptr && member->isString() &&
+           member->asString() == expected;
+}
+
 void testFlatten() {
     daemon_agent::json::Value snapshot;
     std::string error;
@@ -93,11 +108,11 @@ void testFlatten() {
             found_cpu_user = true;
         }
         if (sample.metric == "cpu_core_user" &&
-            sample.labels.find("core") != std::string::npos) {
+            labelEquals(sample.labels, "core", "0")) {
             found_core = true;
         }
         if (sample.metric == "network_rx_bytes" &&
-            sample.labels.find("eth0") != std::string::npos) {
+            labelEquals(sample.labels, "iface", "eth0")) {
             found_iface = true;
         }
     }
